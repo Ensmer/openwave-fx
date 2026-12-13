@@ -183,7 +183,6 @@ dependencies = [
  "openwave-fx-control",
  "openwave-fx-dsp",
  "openwave-fx-install",
- "windows",
 ]
 
 [[package]]

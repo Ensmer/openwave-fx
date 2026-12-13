@@ -81,8 +81,8 @@ enum Command {
     },
     /// Show which microphones have the audio filter
     Status,
-    /// Show the audio filter's messages as they happen (needs an
-    /// administrator; UTC times)
+    /// Show the audio filter's log and follow it (needs an
+    /// administrator)
     Log,
 }
 
@@ -193,7 +193,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Status => install::status(&list_mics()?),
         #[cfg(windows)]
-        Command::Log => log::run("openwave-fx:"),
+        Command::Log => log::run(),
         #[cfg(not(windows))]
         Command::Install { .. } | Command::Uninstall { .. } | Command::Status | Command::Log => {
             bail!("the audio filter is for Windows only")

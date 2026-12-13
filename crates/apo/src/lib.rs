@@ -49,10 +49,43 @@ const fn parse_u32(s: &str) -> u32 {
     n
 }
 
-/// Writes to the debugger output (see it with DebugView): the filter runs
-/// inside `audiodg.exe`, with no console or log file of its own.
+/// The log file's name, in the temporary folder of whoever runs the filter:
+/// for Windows' audio engine (LOCAL SERVICE) that is
+/// `%SystemRoot%\ServiceProfiles\LocalService\AppData\Local\Temp`.
+pub const LOG_FILE: &str = "openwave-fx.log";
+
+/// Past this size the log starts over.
+const LOG_LIMIT: u64 = 1 << 20;
+
+/// Reports to the debugger output (DebugView) and to [`LOG_FILE`]: the filter
+/// runs inside `audiodg.exe`, with no console of its own.
 #[cfg(windows)]
 pub(crate) fn log(message: &str) {
+    use std::io::Write;
+    // Appends from two threads can interleave mid-line: one writer at a time.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITER.lock().unwrap_or_else(|p| p.into_inner());
+    let path = std::env::temp_dir().join(LOG_FILE);
+    let restart = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(!restart)
+        .write(true)
+        .truncate(restart)
+        .open(&path);
+    if let Ok(mut f) = file {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        // One write per line, so lines from two threads don't mix.
+        let line = format!(
+            "{}.{:03} [{}] {message}\n",
+            now.as_secs(),
+            now.subsec_millis(),
+            std::process::id()
+        );
+        let _ = f.write_all(line.as_bytes());
+    }
     let text: Vec<u16> = format!("openwave-fx: {message}\n")
         .encode_utf16()
         .chain([0])
