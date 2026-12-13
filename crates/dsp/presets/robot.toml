@@ -1,0 +1,21 @@
+name = "Robot"
+description = "Metallic robot voice."
+
+[[effect]]
+type = "high-pass"
+frequency = 120
+
+[[effect]]
+type = "ring-mod"
+frequency = 45
+mix = 0.85
+
+[[effect]]
+type = "compressor"
+threshold = -18
+ratio = 4
+makeup = 3
+
+[[effect]]
+type = "limiter"
+ceiling = -1

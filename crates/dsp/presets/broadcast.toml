@@ -1,0 +1,37 @@
+name = "Broadcast"
+description = "Radio-style voice: warmer lows, clearer presence, tamed sibilance, steady level."
+
+[[effect]]
+type = "high-pass"
+frequency = 70
+
+[[effect]]
+type = "low-shelf"
+frequency = 150
+gain = 2
+
+[[effect]]
+type = "peak"
+frequency = 3500
+gain = 2.5
+q = 1
+
+[[effect]]
+type = "high-shelf"
+frequency = 10000
+gain = 2
+
+[[effect]]
+type = "compressor"
+threshold = -24
+ratio = 4
+makeup = 4
+
+[[effect]]
+type = "de-esser"
+frequency = 6500
+threshold = -28
+
+[[effect]]
+type = "limiter"
+ceiling = -1

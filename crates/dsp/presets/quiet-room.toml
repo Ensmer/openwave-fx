@@ -1,0 +1,17 @@
+name = "Quiet room"
+description = "For noisy rooms and keyboards: a firm gate that closes between words."
+
+[[effect]]
+type = "high-pass"
+frequency = 100
+
+[[effect]]
+type = "gate"
+threshold = -42
+hold = 150
+release = 200
+range = 60
+
+[[effect]]
+type = "limiter"
+ceiling = -1

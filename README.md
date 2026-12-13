@@ -1,0 +1,95 @@
+# openwave-fx
+
+Voice effects for any Windows microphone, applied inside Windows' own audio
+path: apps keep using the microphone they already know and hear it processed,
+with no virtual device and no added delay beyond what an effect itself needs.
+Written in Rust: a library for apps that offer voice effects, and a command
+line, `fxtool`.
+
+## Status
+
+| Part | State |
+|------|-------|
+| Built-in effects (`crates/dsp`) | Done: high-pass, low-pass, peak, low/high shelf, noise gate, compressor, limiter, de-esser, gain, ring modulator (robot) |
+| Presets | Done: `clean`, `broadcast`, `quiet-room`, `robot` |
+| Config and microphone list (`crates/control`) | Done |
+| `fxtool` command line | Done: list mics and presets, set a mic's preset, render a WAV file through a preset |
+| Audio filter that Windows runs on the mic (`crates/apo`) | Not written yet |
+| Installer for the filter (`crates/install`) | Not written yet |
+| VST3 hosting (`crates/vst3-host`) | Not written yet |
+
+Until the audio filter exists, effects can be tried on recordings with
+`fxtool render`. See [docs/design.md](docs/design.md) for how the rest fits
+together.
+
+## Effects
+
+| Effect | `type` | Settings (defaults) | Delay |
+|--------|--------|---------------------|-------|
+| High-pass | `high-pass` | `frequency` 80 Hz, `q` 0.707 | 0 |
+| Low-pass | `low-pass` | `frequency` 16000 Hz, `q` 0.707 | 0 |
+| Peak EQ | `peak` | `frequency`, `gain` dB (both required), `q` 1 | 0 |
+| Low shelf | `low-shelf` | `frequency` 150 Hz, `gain` dB (required), `q` 0.707 | 0 |
+| High shelf | `high-shelf` | `frequency` 8000 Hz, `gain` dB (required), `q` 0.707 | 0 |
+| Noise gate | `gate` | `threshold` -50 dB, `attack` 1 ms, `hold` 100 ms, `release` 150 ms, `range` 40 dB | 0 |
+| Compressor | `compressor` | `threshold` -20 dB, `ratio` 3, `attack` 5 ms, `release` 120 ms, `knee` 6 dB, `makeup` 0 dB | 0 |
+| Limiter | `limiter` | `ceiling` -1 dB, `release` 50 ms | 0 |
+| De-esser | `de-esser` | `frequency` 6000 Hz, `threshold` -30 dB, `reduction` 6 dB | 0 |
+| Gain | `gain` | `gain` 0 dB | 0 |
+| Robot (ring modulator) | `ring-mod` | `frequency` 50 Hz, `mix` 1 | 0 |
+
+Values outside an effect's range, unknown effects and misspelled settings are
+rejected when a preset or the config file is read.
+
+## Command line
+
+```powershell
+fxtool mics                                   # microphones, their ids and effects
+fxtool presets                                # built-in presets
+fxtool use 1 broadcast                        # use a preset on mic 1 (or an id, or part of its name)
+fxtool clear 1                                # remove mic 1's effects
+fxtool render in.wav out.wav --preset robot   # hear what a preset does
+```
+
+## Config file
+
+`%APPDATA%\openwave-fx\config.toml`:
+
+```toml
+[[mic]]
+id = "{0.0.1.00000000}.{9fe3d5ee-c1ec-4058-a34c-fa51f3f42f9b}"   # from `fxtool mics`
+name = "Microphone (Elgato Wave:1)"
+preset = "broadcast"
+
+[[mic.effect]]          # extra effects after the preset
+type = "gain"
+gain = 2
+```
+
+`enabled = false` keeps a microphone's settings but runs nothing.
+
+## Build
+
+```powershell
+cargo build --release
+cargo test
+```
+
+Rust stable (edition 2024); `mise.toml` pins the toolchain for
+[mise](https://mise.jdx.dev).
+
+## Layout
+
+```
+crates/dsp        effects, chains, presets (no I/O)
+crates/control    config file and microphone list; what apps use to drive it
+crates/fxtool     command line
+crates/apo        the audio filter Windows runs on a mic (to do)
+crates/install    registers and removes the filter (to do)
+crates/vst3-host  VST3 plugins (to do)
+docs/design.md    how it fits together
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

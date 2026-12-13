@@ -1,0 +1,9 @@
+[package]
+name = "openwave-fx-install"
+description = "Registers the openwave-fx audio filter on a microphone and removes it again. Not written yet."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,9 @@
+[package]
+name = "openwave-fx-vst3-host"
+description = "VST3 plugin hosting for openwave-fx: headless in the audio filter, editors in an app. Not written yet."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]

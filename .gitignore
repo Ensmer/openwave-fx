@@ -1,0 +1,7 @@
+target/
+*.wav
+!crates/*/tests/data/*.wav
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

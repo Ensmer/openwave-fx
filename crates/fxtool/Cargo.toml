@@ -1,0 +1,17 @@
+[package]
+name = "openwave-fx-fxtool"
+description = "Command line for openwave-fx: list microphones and presets, set a mic's preset, render a WAV file through a preset."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fxtool"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+openwave-fx-control.workspace = true
+openwave-fx-dsp.workspace = true

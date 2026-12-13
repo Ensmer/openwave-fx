@@ -1,0 +1,20 @@
+name = "Clean voice"
+description = "Removes rumble and room noise between words, evens out the level."
+
+[[effect]]
+type = "high-pass"
+frequency = 80
+
+[[effect]]
+type = "gate"
+threshold = -55
+range = 30
+
+[[effect]]
+type = "compressor"
+threshold = -20
+ratio = 3
+
+[[effect]]
+type = "limiter"
+ceiling = -1

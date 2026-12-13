@@ -1,0 +1,9 @@
+[package]
+name = "openwave-fx-apo"
+description = "The openwave-fx audio filter (APO) that Windows runs on a microphone's audio. Not written yet."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
