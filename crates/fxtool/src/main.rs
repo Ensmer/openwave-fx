@@ -1,5 +1,7 @@
 //! `fxtool`: try openwave-fx from the command line.
 
+#[cfg(windows)]
+mod install;
 mod wav;
 
 use std::path::PathBuf;
@@ -48,6 +50,56 @@ enum Command {
         #[arg(long)]
         preset: String,
     },
+    /// Add the audio filter to a microphone, so Windows runs its effects
+    /// (needs an administrator)
+    Install {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// Swap the microphone driver's own effects for openwave-fx
+        /// (uninstalling puts them back)
+        #[arg(long)]
+        replace: bool,
+        /// The filter DLL to install (default: next to fxtool.exe)
+        #[arg(long, value_name = "PATH")]
+        dll: Option<PathBuf>,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// Take the audio filter off a microphone, putting back its own settings
+    /// (needs an administrator)
+    Uninstall {
+        /// A number from `fxtool mics`, an id, or part of the name
+        #[arg(required_unless_present = "all")]
+        mic: Option<String>,
+        /// Every microphone, and remove the filter from Windows
+        #[arg(long, conflicts_with = "mic")]
+        all: bool,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// Show which microphones have the audio filter
+    Status,
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    /// Show what would change, and change nothing
+    #[arg(long)]
+    dry_run: bool,
+    /// Restart Windows Audio afterwards, so the change applies now (every
+    /// app's sound stops for a moment)
+    #[arg(long)]
+    restart_audio: bool,
+}
+
+#[cfg(windows)]
+impl RunArgs {
+    fn run(&self) -> install::Run {
+        install::Run {
+            dry_run: self.dry_run,
+            restart_audio: self.restart_audio,
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -97,7 +149,12 @@ fn main() -> Result<()> {
             config.set_preset(&m.id, Some(&m.name), Some(&key))?;
             config.save(&path)?;
             println!("{}: preset {key}, saved to {}", m.name, path.display());
-            println!("(The audio filter that applies it is not written yet.)");
+            #[cfg(windows)]
+            if install::has_filter(&m) {
+                println!("The filter applies it within a quarter of a second.");
+            } else {
+                println!("Add the filter to this microphone with `fxtool install` to hear it.");
+            }
             Ok(())
         }
         Command::Clear { mic } => {
@@ -116,6 +173,24 @@ fn main() -> Result<()> {
             output,
             preset: key,
         } => render(&input, &output, &key),
+        #[cfg(windows)]
+        Command::Install {
+            mic,
+            replace,
+            dll,
+            run,
+        } => install::install(&pick(&mic)?, dll, replace, &run.run()),
+        #[cfg(windows)]
+        Command::Uninstall { mic, run, .. } => {
+            let m = mic.as_deref().map(pick).transpose()?;
+            install::uninstall(m.as_ref(), &run.run())
+        }
+        #[cfg(windows)]
+        Command::Status => install::status(&list_mics()?),
+        #[cfg(not(windows))]
+        Command::Install { .. } | Command::Uninstall { .. } | Command::Status => {
+            bail!("the audio filter is for Windows only")
+        }
     }
 }
 

@@ -410,12 +410,7 @@ pub fn registration() -> APO_REG_PROPERTIES {
     }
     APO_REG_PROPERTIES {
         clsid: CLSID,
-        Flags: APO_FLAG(
-            APO_FLAG_INPLACE.0
-                | APO_FLAG_SAMPLESPERFRAME_MUST_MATCH.0
-                | APO_FLAG_FRAMESPERSECOND_MUST_MATCH.0
-                | APO_FLAG_BITSPERSAMPLE_MUST_MATCH.0,
-        ),
+        Flags: APO_FLAG(crate::FLAGS as i32),
         szFriendlyName: name,
         szCopyrightInfo: copyright,
         u32MajorVersion: crate::VERSION.0,
@@ -427,5 +422,27 @@ pub fn registration() -> APO_REG_PROPERTIES {
         u32MaxInstances: u32::MAX,
         u32NumAPOInterfaces: 1,
         iidAPOInterfaceList: [<IAudioProcessingObject as windows::core::Interface>::IID],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::Interface;
+
+    #[test]
+    fn registry_text_matches_the_com_values() {
+        assert_eq!(crate::CLSID_TEXT, format!("{{{:?}}}", CLSID));
+        assert_eq!(
+            crate::INTERFACE_TEXT,
+            format!("{{{:?}}}", IAudioProcessingObject::IID)
+        );
+        assert_eq!(
+            crate::FLAGS as i32,
+            APO_FLAG_INPLACE.0
+                | APO_FLAG_SAMPLESPERFRAME_MUST_MATCH.0
+                | APO_FLAG_FRAMESPERSECOND_MUST_MATCH.0
+                | APO_FLAG_BITSPERSAMPLE_MUST_MATCH.0
+        );
     }
 }

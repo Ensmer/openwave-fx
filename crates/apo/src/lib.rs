@@ -20,6 +20,14 @@ pub use dll::*;
 #[cfg(windows)]
 pub const CLSID: windows::core::GUID =
     windows::core::GUID::from_u128(0xd1b1f1e8_c927_4a84_b545_7c7429be409b);
+/// [`CLSID`] as the registry writes it.
+pub const CLSID_TEXT: &str = "{D1B1F1E8-C927-4A84-B545-7C7429BE409B}";
+
+/// `APO_FLAG_INPLACE` and the three "must match" flags: the filter changes
+/// samples in place, never the format.
+pub const FLAGS: u32 = 1 | 2 | 4 | 8;
+/// The interface the audio engine is told the filter has.
+pub const INTERFACE_TEXT: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
 
 /// What Windows shows for the filter.
 pub const NAME: &str = "openwave-fx";

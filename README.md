@@ -15,12 +15,12 @@ line, `fxtool`.
 | Config and microphone list (`crates/control`) | Done |
 | `fxtool` command line | Done: list mics and presets, set a mic's preset, render a WAV file through a preset |
 | Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; tested by loading the DLL the way Windows does, not yet on a real mic |
-| Installer for the filter (`crates/install`) | Not written yet |
+| Installer for the filter (`crates/install`) | Done: adds the filter to a mic and takes it off again, putting back the mic's own settings; dry runs on a real PC, not yet run for real |
 | VST3 hosting (`crates/vst3-host`) | Not written yet |
 
-Until the installer exists, the filter can't be added to a microphone, and
-effects can only be tried on recordings with `fxtool render`. See [docs/design.md](docs/design.md) for how the rest fits
-together.
+Nothing has run inside Windows' audio service yet: the first real
+`fxtool install` is the test. See [docs/design.md](docs/design.md) for how it
+fits together.
 
 ## Effects
 
@@ -50,6 +50,22 @@ fxtool use 1 broadcast                        # use a preset on mic 1 (or an id,
 fxtool clear 1                                # remove mic 1's effects
 fxtool render in.wav out.wav --preset robot   # hear what a preset does
 ```
+
+Adding the filter to a microphone needs an administrator terminal:
+
+```powershell
+fxtool status                                 # which mics have the filter
+fxtool install 1 --dry-run                    # show every change, make none
+fxtool install 1 --restart-audio              # add it; restarting Windows Audio applies it now
+fxtool uninstall 1 --restart-audio            # take it off, putting back the mic's own settings
+fxtool uninstall --all                        # every mic, and remove the filter from Windows
+```
+
+`install` copies the DLL to `%ProgramFiles%\openwave-fx`, registers it, and
+makes it the microphone's stream effect. It saves the microphone's previous
+settings in `%ProgramData%\openwave-fx\backup` first. A microphone whose
+driver has its own effects is left alone unless you pass `--replace`. The
+"Audio enhancements" switch in Sound settings must be on for the mic.
 
 ## Config file
 
@@ -88,7 +104,7 @@ crates/dsp        effects, chains, presets (no I/O)
 crates/control    config file and microphone list; what apps use to drive it
 crates/fxtool     command line
 crates/apo        the audio filter Windows runs on a mic (a COM DLL)
-crates/install    registers and removes the filter (to do)
+crates/install    adds the filter to a mic and removes it
 crates/vst3-host  VST3 plugins (to do)
 docs/design.md    how it fits together
 ```

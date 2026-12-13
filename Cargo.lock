@@ -179,13 +179,22 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "openwave-fx-apo",
  "openwave-fx-control",
  "openwave-fx-dsp",
+ "openwave-fx-install",
 ]
 
 [[package]]
 name = "openwave-fx-install"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "openwave-fx-apo",
+ "serde",
+ "toml",
+ "windows",
+]
 
 [[package]]
 name = "openwave-fx-vst3-host"

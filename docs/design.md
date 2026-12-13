@@ -44,10 +44,18 @@ app   ----------------------------------------------+  live parameter changes
   passes through. A panic in an effect stops effects on that stream instead
   of taking down `audiodg.exe`. Messages go to the debugger output
   (DebugView).
-- **install**: registers the APO's COM class and adds it to the microphone's
-  effect properties (`FxProperties` under the endpoint's registry key), saving
-  the original values so removing it restores them exactly. Needs admin, so it
-  runs as a small elevated helper.
+- **install**: copies the DLL to `%ProgramFiles%\openwave-fx`, registers its
+  COM class and its audio-engine entry
+  (`HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects`), and makes it
+  the microphone's stream effect in `FxProperties` under the endpoint's key:
+  `PKEY_FX_StreamEffectClsid` and the older `PKEY_FX_PreMixEffectClsid`, with
+  the default processing mode. It saves the previous values to
+  `%ProgramData%\openwave-fx\backup` first and puts them back on uninstall.
+  It refuses a microphone whose driver has its own stream effect unless told
+  to replace it, and one without an `FxProperties` key (administrators may
+  set values there but not create keys). Every change is planned first and
+  printable as a dry run; the plan logic runs against an in-memory registry
+  in tests. Windows picks up the change when the audio service restarts.
 - **vst3-host**: loads VST3 plugins.
 
 ## Config and live changes
@@ -77,7 +85,7 @@ parameter changes into the same handoff.
   until it restarts. The APO should load plugins only from a list the user
   approved, and disable a plugin that crashed on the previous run.
 
-## To check before building the APO
+## To check on the first real install
 
 - How Windows 11 24H2 treats APOs added to an endpoint's `FxProperties`
   outside a driver package (driver updates can reset them, and the "Audio

@@ -15,3 +15,7 @@ anyhow.workspace = true
 clap.workspace = true
 openwave-fx-control.workspace = true
 openwave-fx-dsp.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+openwave-fx-apo = { path = "../apo" }
+openwave-fx-install = { path = "../install" }
