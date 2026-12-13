@@ -365,6 +365,26 @@ pub struct Paths {
     pub backups: PathBuf,
 }
 
+impl Paths {
+    /// The standard places: the DLL in `%ProgramFiles%\openwave-fx`, backups
+    /// in `%ProgramData%\openwave-fx\backup`. `source_dll` is the DLL to
+    /// install, if there is one to hand.
+    pub fn system(source_dll: Option<PathBuf>) -> Self {
+        let dir = |var: &str, fallback: &str| {
+            std::env::var_os(var).map_or_else(|| PathBuf::from(fallback), PathBuf::from)
+        };
+        Paths {
+            source_dll,
+            dll: dir("ProgramW6432", r"C:\Program Files")
+                .join("openwave-fx")
+                .join(DLL_NAME),
+            backups: dir("ProgramData", r"C:\ProgramData")
+                .join("openwave-fx")
+                .join("backup"),
+        }
+    }
+}
+
 /// The filter's COM class and audio-engine registration, minus what is
 /// already in place.
 pub fn plan_register(reg: &dyn Registry, paths: &Paths) -> io::Result<Vec<Action>> {
@@ -567,6 +587,36 @@ pub fn plan_unregister(reg: &dyn Registry, paths: &Paths) -> io::Result<Vec<Acti
         actions.push(Action::RemoveFile(paths.dll.clone()));
     }
     Ok(actions)
+}
+
+/// Takes the filter off the microphone `id` (every microphone with `None`),
+/// and out of Windows when no microphone is left with it. Also returns the
+/// microphones that keep it.
+pub fn plan_remove(
+    reg: &dyn Registry,
+    paths: &Paths,
+    id: Option<&str>,
+) -> io::Result<(Vec<Action>, Vec<String>)> {
+    let installed = installed_mics(reg)?;
+    let ids: Vec<String> = match id {
+        Some(id) => vec![id.to_string()],
+        None => installed.clone(),
+    };
+    let mut actions = Vec::new();
+    for id in &ids {
+        actions.extend(plan_uninstall(reg, paths, id)?);
+    }
+    let left: Vec<String> = installed
+        .into_iter()
+        .filter(|i| {
+            !ids.iter()
+                .any(|d| endpoint_guid(d).eq_ignore_ascii_case(endpoint_guid(i)))
+        })
+        .collect();
+    if left.is_empty() {
+        actions.extend(plan_unregister(reg, paths)?);
+    }
+    Ok((actions, left))
 }
 
 /// The capture endpoints (full IDs) that have the filter.

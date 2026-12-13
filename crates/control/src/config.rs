@@ -29,6 +29,17 @@ pub struct Config {
     pub mics: Vec<MicConfig>,
 }
 
+/// What a microphone is set to, as a menu shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// No entry, turned off, or nothing in it.
+    Off,
+    /// A built-in preset alone (by key).
+    Preset(String),
+    /// Its own effects, with or without a preset: edited in the file.
+    Custom,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MicConfig {
@@ -162,6 +173,31 @@ impl Config {
         Ok(())
     }
 
+    /// What a microphone is set to.
+    pub fn choice(&self, id: &str) -> Choice {
+        match self.mic(id) {
+            None => Choice::Off,
+            Some(m) if !m.enabled => Choice::Off,
+            Some(m) => match (&m.preset, m.effects.is_empty()) {
+                (None, true) => Choice::Off,
+                (Some(p), true) => Choice::Preset(p.clone()),
+                _ => Choice::Custom,
+            },
+        }
+    }
+
+    /// Stop a microphone's effects, keeping its settings for later. Returns
+    /// whether it had an entry.
+    pub fn turn_off(&mut self, id: &str) -> bool {
+        match self.mics.iter_mut().find(|m| m.id.eq_ignore_ascii_case(id)) {
+            Some(m) => {
+                m.enabled = false;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Forget a microphone's settings. Returns whether it had any.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.mics.len();
@@ -267,5 +303,26 @@ mod tests {
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn choice_follows_the_entry() {
+        let id = "{0.0.1.00000000}.{a}";
+        let mut c = Config::default();
+        assert_eq!(c.choice(id), Choice::Off);
+        assert!(!c.turn_off(id), "nothing to turn off");
+        c.set_preset(id, Some("Mic"), Some("robot")).unwrap();
+        assert_eq!(c.choice(id), Choice::Preset("robot".into()));
+        assert!(c.turn_off(id));
+        assert_eq!(c.choice(id), Choice::Off);
+        assert_eq!(c.mic(id).unwrap().preset.as_deref(), Some("robot"), "kept");
+        c.set_preset(id, None, Some("clean")).unwrap();
+        assert_eq!(c.choice(id), Choice::Preset("clean".into()), "back on");
+        c.mic_mut(id, None)
+            .effects
+            .push(EffectConfig::Gain { gain: 3.0 });
+        assert_eq!(c.choice(id), Choice::Custom);
+        c.set_preset(id, None, None).unwrap();
+        assert_eq!(c.choice(id), Choice::Custom, "own effects alone");
     }
 }

@@ -7,17 +7,13 @@ use anyhow::{Context, Result, bail};
 use openwave_fx_control::Mic;
 use openwave_fx_install::{
     Action, DLL_NAME, MicFx, Paths, Registry, WinRegistry, apply, effect_name, enhancements_off,
-    installed_mics, is_admin, mic_fx, plan_install, plan_uninstall, plan_unregister, restart_audio,
+    is_admin, mic_fx, plan_install, plan_remove, restart_audio,
 };
 
 /// How a change is carried out.
 pub struct Run {
     pub dry_run: bool,
     pub restart_audio: bool,
-}
-
-fn env_dir(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var).map_or_else(|| PathBuf::from(fallback), PathBuf::from)
 }
 
 pub fn paths(dll: Option<PathBuf>) -> Result<Paths> {
@@ -30,15 +26,7 @@ pub fn paths(dll: Option<PathBuf>) -> Result<Paths> {
                 .filter(|p| p.exists())
         }
     };
-    Ok(Paths {
-        source_dll,
-        dll: env_dir("ProgramW6432", r"C:\Program Files")
-            .join("openwave-fx")
-            .join(DLL_NAME),
-        backups: env_dir("ProgramData", r"C:\ProgramData")
-            .join("openwave-fx")
-            .join("backup"),
-    })
+    Ok(Paths::system(source_dll))
 }
 
 /// Prints the plan, then carries it out unless this is a dry run.
@@ -111,27 +99,11 @@ pub fn install(mic: &Mic, dll: Option<PathBuf>, replace: bool, run: &Run) -> Res
 pub fn uninstall(mic: Option<&Mic>, run: &Run) -> Result<()> {
     let paths = paths(None)?;
     let reg = WinRegistry;
-    let mut ids: Vec<String> = match mic {
-        Some(m) => {
-            println!("{}", m.name);
-            vec![m.id.clone()]
-        }
-        None => installed_mics(&reg)?,
-    };
-    // Mics with a backup but no filter any more (a driver update reset them)
-    // only need the backup removed; plan_uninstall handles both.
-    ids.dedup();
-    let mut actions = Vec::new();
-    for id in &ids {
-        actions.extend(plan_uninstall(&reg, &paths, id)?);
+    if let Some(m) = mic {
+        println!("{}", m.name);
     }
-    let left: Vec<String> = installed_mics(&reg)?
-        .into_iter()
-        .filter(|id| !ids.contains(id))
-        .collect();
-    if left.is_empty() {
-        actions.extend(plan_unregister(&reg, &paths)?);
-    } else {
+    let (actions, left) = plan_remove(&reg, &paths, mic.map(|m| m.id.as_str()))?;
+    if !left.is_empty() {
         println!(
             "The filter stays installed for {} other microphone(s).",
             left.len()

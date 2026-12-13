@@ -207,16 +207,19 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() }.as_bool()
 }
 
-/// Restarts Windows Audio, so microphones pick up changed effects. Every
-/// app's sound stops for a moment.
+/// Restarts Windows Audio and Windows Audio Endpoint Builder, so microphones
+/// pick up changed effects: the endpoint builder reads each endpoint's
+/// `FxProperties` once and keeps them, so restarting Windows Audio alone
+/// is not enough. Every app's sound stops for a moment.
 pub fn restart_audio() -> io::Result<()> {
-    for args in [["stop", "Audiosrv", "/y"], ["start", "Audiosrv", ""]] {
-        let status = Command::new("net")
-            .args(args.iter().filter(|a| !a.is_empty()))
-            .status()?;
-        if !status.success() && args[0] == "start" {
-            return Err(io::Error::other("net start Audiosrv failed"));
-        }
+    // Stopping the endpoint builder stops Windows Audio (which depends on it)
+    // too; starting Windows Audio starts the endpoint builder first.
+    let _ = Command::new("net")
+        .args(["stop", "AudioEndpointBuilder", "/y"])
+        .status()?;
+    let status = Command::new("net").args(["start", "Audiosrv"]).status()?;
+    if !status.success() {
+        return Err(io::Error::other("net start Audiosrv failed"));
     }
     Ok(())
 }

@@ -189,3 +189,33 @@ fn reports_enhancements_off() {
         .unwrap();
     assert!(enhancements_off(&reg, WAVE).unwrap());
 }
+
+#[test]
+fn remove_matches_ids_in_any_case_and_unregisters_last() {
+    let (mut reg, paths) = setup("remove");
+    let other = "{0.0.1.00000000}.{0f0f0f0f-0000-0000-0000-000000000000}";
+    reg.add_key(&fx_key(other));
+    install(&mut reg, &paths, false).unwrap();
+    let actions = plan_install(&reg, &paths, other, false).unwrap();
+    apply(&mut reg, &actions).unwrap();
+
+    // Windows gives the ID in upper case; the registry keys are lower case.
+    let (actions, left) = plan_remove(&reg, &paths, Some(&WAVE.to_uppercase())).unwrap();
+    assert_eq!(left.len(), 1, "the other mic keeps it");
+    assert!(!actions.iter().any(|a| matches!(a, Action::DeleteKey(_))));
+    apply(&mut reg, &actions).unwrap();
+
+    let (actions, left) = plan_remove(&reg, &paths, None).unwrap();
+    assert!(left.is_empty());
+    assert!(actions.iter().any(|a| matches!(a, Action::DeleteKey(_))));
+    apply(&mut reg, &actions).unwrap();
+    assert!(installed_mics(&reg).unwrap().is_empty());
+    assert!(!paths.dll.exists());
+}
+
+#[test]
+fn system_paths_use_program_files_and_program_data() {
+    let p = Paths::system(None);
+    assert!(p.dll.ends_with(r"openwave-fx\openwave_fx_apo.dll"));
+    assert!(p.backups.ends_with(r"openwave-fx\backup"));
+}
