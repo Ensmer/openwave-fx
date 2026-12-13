@@ -111,6 +111,37 @@ struct Setup {
 struct Rt {
     active: Option<Chain>,
     channels: usize,
+    stats: Stats,
+}
+
+/// What a stream carried, for the log when it ends.
+#[derive(Default)]
+struct Stats {
+    blocks: u64,
+    sound: u64,
+    samples: u64,
+    /// Sums of squares before and after the effects.
+    before: f64,
+    after: f64,
+}
+
+impl Stats {
+    fn report(&self) -> String {
+        let db = |sum: f64| {
+            if self.samples == 0 || sum <= 0.0 {
+                "silence".to_string()
+            } else {
+                format!("{:.1} dBFS", 10.0 * (sum / self.samples as f64).log10())
+            }
+        };
+        format!(
+            "{} blocks, {} with sound; level before effects {}, after {}",
+            self.blocks,
+            self.sound,
+            db(self.before),
+            db(self.after)
+        )
+    }
 }
 
 #[implement(
@@ -269,71 +300,79 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
         u32numoutputconnections: u32,
         ppoutputconnections: *const *const APO_CONNECTION_DESCRIPTOR,
     ) -> Result<()> {
-        let mut setup = self.setup();
-        if !setup.initialized {
-            return Err(APOERR_NOT_INITIALIZED.into());
-        }
-        if setup.stream.is_some() {
-            return Err(APOERR_APO_LOCKED.into());
-        }
-        if u32numinputconnections != 1 || u32numoutputconnections != 1 {
-            return Err(APOERR_NUM_CONNECTIONS_INVALID.into());
-        }
-        if ppinputconnections.is_null() || ppoutputconnections.is_null() {
-            return Err(E_POINTER.into());
-        }
-        let (input, output) = unsafe { (*ppinputconnections, *ppoutputconnections) };
-        if input.is_null() || output.is_null() {
-            return Err(E_POINTER.into());
-        }
-        let (input, output) = unsafe { (&*input, &*output) };
-        let (Some(fin), Some(fout)) = (
-            Option::as_ref(&input.pFormat),
-            Option::as_ref(&output.pFormat),
-        ) else {
-            return Err(APOERR_INVALID_CONNECTION_FORMAT.into());
-        };
-        let f = float_format(fin)?;
-        let o = float_format(fout)?;
-        if o.dwSamplesPerFrame != f.dwSamplesPerFrame || o.fFramesPerSecond != f.fFramesPerSecond {
-            return Err(APOERR_INVALID_CONNECTION_FORMAT.into());
-        }
+        let result = (|| {
+            let mut setup = self.setup();
+            if !setup.initialized {
+                return Err(APOERR_NOT_INITIALIZED.into());
+            }
+            if setup.stream.is_some() {
+                return Err(APOERR_APO_LOCKED.into());
+            }
+            if u32numinputconnections != 1 || u32numoutputconnections != 1 {
+                return Err(APOERR_NUM_CONNECTIONS_INVALID.into());
+            }
+            if ppinputconnections.is_null() || ppoutputconnections.is_null() {
+                return Err(E_POINTER.into());
+            }
+            let (input, output) = unsafe { (*ppinputconnections, *ppoutputconnections) };
+            if input.is_null() || output.is_null() {
+                return Err(E_POINTER.into());
+            }
+            let (input, output) = unsafe { (&*input, &*output) };
+            let (Some(fin), Some(fout)) = (
+                Option::as_ref(&input.pFormat),
+                Option::as_ref(&output.pFormat),
+            ) else {
+                return Err(APOERR_INVALID_CONNECTION_FORMAT.into());
+            };
+            let f = float_format(fin)?;
+            let o = float_format(fout)?;
+            if o.dwSamplesPerFrame != f.dwSamplesPerFrame
+                || o.fFramesPerSecond != f.fFramesPerSecond
+            {
+                return Err(APOERR_INVALID_CONNECTION_FORMAT.into());
+            }
 
-        let stream = Stream {
-            endpoint: setup.endpoint.clone().unwrap_or_default(),
-            sample_rate: f.fFramesPerSecond,
-            channels: f.dwSamplesPerFrame as usize,
-        };
-        let chain = self.build(&setup, &stream);
-        log(&format!(
-            "stream {} Hz, {} ch, endpoint {}: {}",
-            stream.sample_rate,
-            stream.channels,
-            if stream.endpoint.is_empty() {
-                "unknown"
-            } else {
-                &stream.endpoint
-            },
-            match &chain {
-                Some(c) => format!("{} effects", c.len()),
-                None => "no effects for this mic".into(),
+            let stream = Stream {
+                endpoint: setup.endpoint.clone().unwrap_or_default(),
+                sample_rate: f.fFramesPerSecond,
+                channels: f.dwSamplesPerFrame as usize,
+            };
+            let chain = self.build(&setup, &stream);
+            log(&format!(
+                "stream {} Hz, {} ch, endpoint {}: {}",
+                stream.sample_rate,
+                stream.channels,
+                if stream.endpoint.is_empty() {
+                    "unknown"
+                } else {
+                    &stream.endpoint
+                },
+                match &chain {
+                    Some(c) => format!("{} effects", c.len()),
+                    None => "no effects for this mic".into(),
+                }
+            ));
+            {
+                let mut rt = self.rt();
+                rt.active = chain;
+                rt.channels = stream.channels;
+                self.channels.store(stream.channels, Ordering::Relaxed);
+                self.reported.store(false, Ordering::Relaxed);
             }
-        ));
-        {
-            let mut rt = self.rt();
-            rt.active = chain;
-            rt.channels = stream.channels;
-            self.channels.store(stream.channels, Ordering::Relaxed);
-            self.reported.store(false, Ordering::Relaxed);
-        }
-        if let Some(path) = setup.config.clone() {
-            match Watcher::start(path, stream.clone(), self.handoff.clone(), Box::new(log)) {
-                Ok(w) => setup.watcher = Some(w),
-                Err(e) => log(&format!("cannot watch the config: {e}")),
+            if let Some(path) = setup.config.clone() {
+                match Watcher::start(path, stream.clone(), self.handoff.clone(), Box::new(log)) {
+                    Ok(w) => setup.watcher = Some(w),
+                    Err(e) => log(&format!("cannot watch the config: {e}")),
+                }
             }
+            setup.stream = Some(stream);
+            Ok(())
+        })();
+        if let Err(e) = &result {
+            log(&format!("stream refused: {e}"));
         }
-        setup.stream = Some(stream);
-        Ok(())
+        result
     }
 
     fn UnlockForProcess(&self) -> Result<()> {
@@ -345,6 +384,8 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
         self.handoff.offer(None);
         self.handoff.collect();
         let mut rt = self.rt();
+        log(&format!("stream ended: {}", rt.stats.report()));
+        rt.stats = Stats::default();
         rt.active = None;
         rt.channels = 0;
         self.channels.store(0, Ordering::Relaxed);
@@ -386,6 +427,7 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
         };
         copy(input, output, samples);
         self.handoff.take(&mut rt.active);
+        rt.stats.blocks += 1;
         if !self.reported.swap(true, Ordering::Relaxed) {
             // Once per stream: the one message (and allocation) the audio
             // thread makes, to show the filter is in the path.
@@ -415,11 +457,22 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
             buffer.fill(0.0);
             output.u32BufferFlags = BUFFER_VALID;
         }
+        let sound = input.u32BufferFlags != BUFFER_SILENT;
+        let energy = |b: &[f32]| b.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>();
+        let before = if sound { energy(buffer) } else { 0.0 };
         if catch_unwind(AssertUnwindSafe(|| chain.process(buffer))).is_err() {
             // A bug in an effect must not take down Windows audio: stop
             // running effects on this stream. (The block may be part-done.)
             rt.active = None;
             log("an effect failed; effects are off for this stream");
+        }
+        if sound {
+            let after = energy(buffer);
+            let stats = &mut rt.stats;
+            stats.sound += 1;
+            stats.samples += samples as u64;
+            stats.before += before;
+            stats.after += after;
         }
     }
 
