@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 use std::mem::{ManuallyDrop, size_of};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -20,7 +21,10 @@ use windows::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree, IClassFactory};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSCreateMemoryPropertyStore};
-use windows::core::{BOOL, GUID, HRESULT, HSTRING, Interface, PWSTR, Ref, Result, implement, s};
+use windows::core::{
+    BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PWSTR, Ref, Result,
+    implement, s,
+};
 
 use openwave_fx_apo::CLSID;
 
@@ -105,16 +109,30 @@ fn test_dir() -> &'static PathBuf {
     })
 }
 
-/// The APO, created through the DLL's own exports.
-fn create() -> IAudioProcessingObject {
+/// The class factory, through the DLL's own exports.
+fn factory() -> IClassFactory {
     test_dir();
-    // Next to the test (deps/) or in the profile folder further up,
-    // depending on cargo's build-dir layout.
+    // Next to the test (deps/), in the profile folder further up, or in a
+    // build folder of its own (build/openwave-fx-apo/<hash>/out), depending
+    // on cargo's build-dir layout: the newest is this build's, as copies in
+    // the profile folder are only refreshed by `cargo build`.
     let exe = std::env::current_exe().unwrap();
-    let dll = exe
-        .ancestors()
-        .map(|d| d.join("openwave_fx_apo.dll"))
-        .find(|p| p.exists())
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in exe.ancestors() {
+        found.push(dir.join("openwave_fx_apo.dll"));
+        if let Ok(builds) = std::fs::read_dir(dir.join("build").join("openwave-fx-apo")) {
+            found.extend(
+                builds
+                    .flatten()
+                    .map(|b| b.path().join("out").join("openwave_fx_apo.dll")),
+            );
+        }
+    }
+    let dll = found
+        .into_iter()
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max()
+        .map(|(_, p)| p)
         .unwrap_or_else(|| panic!("openwave_fx_apo.dll not built near {}", exe.display()));
     let module = unsafe { LoadLibraryW(&HSTRING::from(dll.as_os_str())) }.unwrap();
     let proc = unsafe { GetProcAddress(module, s!("DllGetClassObject")) }.expect("export");
@@ -126,8 +144,12 @@ fn create() -> IAudioProcessingObject {
     let hr = unsafe { get(&wrong, &IClassFactory::IID, &mut factory) };
     assert_eq!(hr, windows::Win32::Foundation::CLASS_E_CLASSNOTAVAILABLE);
     unsafe { get(&CLSID, &IClassFactory::IID, &mut factory) }.unwrap();
-    let factory = unsafe { IClassFactory::from_raw(factory) };
-    unsafe { factory.CreateInstance(None) }.unwrap()
+    unsafe { IClassFactory::from_raw(factory) }
+}
+
+/// The APO, stand-alone.
+fn create() -> IAudioProcessingObject {
+    unsafe { factory().CreateInstance(None) }.unwrap()
 }
 
 /// A property store with the endpoint GUID, as the audio engine passes it.
@@ -330,4 +352,100 @@ fn passes_audio_through_for_an_unconfigured_mic() {
     assert_eq!(block.run(&rt, 0.25, BUFFER_VALID).0, 0.25);
     unsafe { config_iface.UnlockForProcess() }.unwrap();
     drop(ManuallyDrop::into_inner(d.pFormat));
+}
+
+/// An outer object like the audio engine's: it owns the filter's
+/// non-delegating IUnknown and passes other interfaces' queries to it.
+#[repr(C)]
+struct Outer {
+    vtbl: &'static IUnknown_Vtbl,
+    refs: AtomicU32,
+    inner: AtomicPtr<c_void>,
+}
+
+unsafe extern "system" fn outer_query(
+    this: *mut c_void,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if unsafe { *iid } == IUnknown::IID {
+        unsafe { outer_add_ref(this) };
+        unsafe { *out = this };
+        return HRESULT(0);
+    }
+    let inner = unsafe { &*this.cast::<Outer>() }
+        .inner
+        .load(Ordering::SeqCst);
+    let vtbl = unsafe { &**inner.cast::<*const IUnknown_Vtbl>() };
+    unsafe { (vtbl.QueryInterface)(inner, iid, out) }
+}
+
+unsafe extern "system" fn outer_add_ref(this: *mut c_void) -> u32 {
+    unsafe { &*this.cast::<Outer>() }
+        .refs
+        .fetch_add(1, Ordering::SeqCst)
+        + 1
+}
+
+unsafe extern "system" fn outer_release(this: *mut c_void) -> u32 {
+    unsafe { &*this.cast::<Outer>() }
+        .refs
+        .fetch_sub(1, Ordering::SeqCst)
+        - 1
+}
+
+static OUTER_VTBL: IUnknown_Vtbl = IUnknown_Vtbl {
+    QueryInterface: outer_query,
+    AddRef: outer_add_ref,
+    Release: outer_release,
+};
+
+#[test]
+fn lets_the_audio_engine_aggregate_it() {
+    test_dir();
+    let outer: &'static Outer = Box::leak(Box::new(Outer {
+        vtbl: &OUTER_VTBL,
+        refs: AtomicU32::new(1),
+        inner: AtomicPtr::new(std::ptr::null_mut()),
+    }));
+    let refs = || outer.refs.load(Ordering::SeqCst);
+    let outer_ptr = outer as *const Outer as *mut c_void;
+    let outer_unknown = unsafe { IUnknown::from_raw_borrowed(&outer_ptr) }.unwrap();
+    let factory = factory();
+
+    // Aggregated, only the non-delegating IUnknown may be asked for.
+    let refused = unsafe { factory.CreateInstance::<_, IAudioProcessingObject>(outer_unknown) };
+    assert_eq!(
+        refused.unwrap_err().code(),
+        windows::Win32::Foundation::CLASS_E_NOAGGREGATION
+    );
+    let inner: IUnknown = unsafe { factory.CreateInstance(outer_unknown) }.unwrap();
+    outer.inner.store(inner.as_raw(), Ordering::SeqCst);
+    assert_eq!(
+        refs(),
+        1,
+        "the filter holds no reference to its outer object"
+    );
+
+    // Interfaces count on the outer object, and ask it for others.
+    let apo: IAudioProcessingObject = inner.cast().unwrap();
+    assert_eq!(refs(), 2);
+    unsafe { apo.Initialize(&[]) }.unwrap();
+    let reg = unsafe { apo.GetRegistrationProperties() }.unwrap();
+    assert_eq!(unsafe { (*reg).clsid }, CLSID);
+    unsafe { CoTaskMemFree(Some(reg as *const c_void)) };
+    let rt: IAudioProcessingObjectRT = apo.cast().unwrap();
+    assert_eq!(refs(), 3);
+    assert_eq!(unsafe { rt.CalcInputFrames(FRAMES as u32) }, FRAMES as u32);
+    let config: IAudioProcessingObjectConfiguration = rt.cast().unwrap();
+    let _effects: IAudioSystemEffects2 = config.cast().unwrap();
+    let identity: IUnknown = apo.cast().unwrap();
+    assert_eq!(
+        identity.as_raw(),
+        outer_ptr,
+        "IUnknown is the outer object's"
+    );
+    drop((identity, _effects, config, rt, apo));
+    assert_eq!(refs(), 1);
+    drop(inner);
 }

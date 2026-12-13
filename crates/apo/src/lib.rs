@@ -10,6 +10,8 @@
 pub mod engine;
 
 #[cfg(windows)]
+mod aggregate;
+#[cfg(windows)]
 mod apo;
 #[cfg(windows)]
 pub use apo::{Apo, registration};
@@ -110,7 +112,7 @@ mod dll {
     use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
     use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
-    use crate::{Apo, CLSID};
+    use crate::{Apo, CLSID, aggregate};
 
     #[implement(IClassFactory)]
     struct Factory;
@@ -126,12 +128,32 @@ mod dll {
                 return Err(E_POINTER.into());
             }
             unsafe { *ppvobject = std::ptr::null_mut() };
-            if !punkouter.is_null() {
+            if riid.is_null() {
+                return Err(E_POINTER.into());
+            }
+            let outer = punkouter
+                .as_ref()
+                .map_or(std::ptr::null_mut(), |o| o.as_raw());
+            // An outer object (the audio engine's) may only ask for the
+            // non-delegating IUnknown.
+            if !outer.is_null() && unsafe { *riid } != IUnknown::IID {
+                crate::log("refused: aggregated, but not asked for IUnknown");
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
-            crate::log("created");
             let apo: IUnknown = Apo::default().into();
-            unsafe { apo.query(riid, ppvobject).ok() }
+            let unknown = aggregate::create(outer, &apo)?;
+            crate::log(if outer.is_null() {
+                "created"
+            } else {
+                "created inside the audio engine's object"
+            });
+            if !outer.is_null() {
+                unsafe { *ppvobject = unknown };
+                return Ok(());
+            }
+            let hr = unsafe { aggregate::query(unknown, riid, ppvobject) };
+            unsafe { aggregate::release(unknown) };
+            hr.ok()
         }
 
         fn LockServer(&self, _flock: BOOL) -> Result<()> {
