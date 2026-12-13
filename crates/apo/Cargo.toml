@@ -1,9 +1,31 @@
 [package]
 name = "openwave-fx-apo"
-description = "The openwave-fx audio filter (APO) that Windows runs on a microphone's audio. Not written yet."
+description = "The openwave-fx audio filter (APO) that Windows runs on a microphone's audio."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+# The DLL Windows loads, and a Rust library for tests.
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
+openwave-fx-control.workspace = true
+openwave-fx-dsp.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Apo",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_LibraryLoader"] }

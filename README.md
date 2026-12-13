@@ -14,12 +14,12 @@ line, `fxtool`.
 | Presets | Done: `clean`, `broadcast`, `quiet-room`, `robot` |
 | Config and microphone list (`crates/control`) | Done |
 | `fxtool` command line | Done: list mics and presets, set a mic's preset, render a WAV file through a preset |
-| Audio filter that Windows runs on the mic (`crates/apo`) | Not written yet |
+| Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; tested by loading the DLL the way Windows does, not yet on a real mic |
 | Installer for the filter (`crates/install`) | Not written yet |
 | VST3 hosting (`crates/vst3-host`) | Not written yet |
 
-Until the audio filter exists, effects can be tried on recordings with
-`fxtool render`. See [docs/design.md](docs/design.md) for how the rest fits
+Until the installer exists, the filter can't be added to a microphone, and
+effects can only be tried on recordings with `fxtool render`. See [docs/design.md](docs/design.md) for how the rest fits
 together.
 
 ## Effects
@@ -53,7 +53,9 @@ fxtool render in.wav out.wav --preset robot   # hear what a preset does
 
 ## Config file
 
-`%APPDATA%\openwave-fx\config.toml`:
+`%ProgramData%\openwave-fx\config.toml` (machine-wide: the filter runs in
+Windows' audio service, which can't read your user folders;
+`OPENWAVE_FX_CONFIG` points elsewhere):
 
 ```toml
 [[mic]]
@@ -66,7 +68,8 @@ type = "gain"
 gain = 2
 ```
 
-`enabled = false` keeps a microphone's settings but runs nothing.
+`enabled = false` keeps a microphone's settings but runs nothing. Changes apply to a
+running stream within a quarter of a second.
 
 ## Build
 
@@ -84,7 +87,7 @@ Rust stable (edition 2024); `mise.toml` pins the toolchain for
 crates/dsp        effects, chains, presets (no I/O)
 crates/control    config file and microphone list; what apps use to drive it
 crates/fxtool     command line
-crates/apo        the audio filter Windows runs on a mic (to do)
+crates/apo        the audio filter Windows runs on a mic (a COM DLL)
 crates/install    registers and removes the filter (to do)
 crates/vst3-host  VST3 plugins (to do)
 docs/design.md    how it fits together

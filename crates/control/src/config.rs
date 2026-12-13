@@ -170,11 +170,23 @@ impl Config {
     }
 }
 
-/// `%APPDATA%\openwave-fx\config.toml` on Windows, `$XDG_CONFIG_HOME` (or
-/// `~/.config`) elsewhere.
+/// Environment variable that overrides [`default_path`].
+pub const CONFIG_ENV: &str = "OPENWAVE_FX_CONFIG";
+
+/// `%ProgramData%\openwave-fx\config.toml` on Windows, `$XDG_CONFIG_HOME`
+/// (or `~/.config`) elsewhere; [`CONFIG_ENV`] overrides it.
 pub fn default_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os(CONFIG_ENV) {
+        return Ok(PathBuf::from(path));
+    }
     let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
+        // Machine-wide: the audio filter runs as LOCAL SERVICE inside
+        // audiodg.exe and cannot read the user's own folders.
+        Some(
+            std::env::var_os("ProgramData")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData")),
+        )
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)

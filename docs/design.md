@@ -37,22 +37,31 @@ app   ----------------------------------------------+  live parameter changes
   Windows' MMDevice API). Apps that offer the effects need only this crate.
 - **apo**: a COM DLL implementing `IAudioProcessingObject`,
   `IAudioProcessingObjectRT`, `IAudioProcessingObjectConfiguration` and
-  `IAudioSystemEffects3`. On `LockForProcess` it reads its microphone's chain
-  and builds a `Chain` for the negotiated format (usually 48 kHz float);
-  `APOProcess` runs it on each block. A config change is picked up by building
-  a new chain off the audio thread and swapping it in.
+  `IAudioSystemEffects2`. `Initialize` gets the microphone's endpoint GUID
+  from its property store; `LockForProcess` builds its chain for the
+  negotiated format (float only, as the audio engine uses; usually 48 kHz);
+  `APOProcess` runs it in place on each block. A microphone with no entry
+  passes through. A panic in an effect stops effects on that stream instead
+  of taking down `audiodg.exe`. Messages go to the debugger output
+  (DebugView).
 - **install**: registers the APO's COM class and adds it to the microphone's
   effect properties (`FxProperties` under the endpoint's registry key), saving
   the original values so removing it restores them exactly. Needs admin, so it
   runs as a small elevated helper.
 - **vst3-host**: loads VST3 plugins.
 
-## Live changes
+## Config and live changes
 
-The APO runs as `LOCAL SERVICE` inside `audiodg.exe`. It reads the config file
-when the stream starts and listens on a named pipe (with an ACL that lets the
-user's session write to it) for parameter changes, applied between blocks
-through a lock-free queue.
+The APO runs as `LOCAL SERVICE` inside `audiodg.exe`, so the config lives in
+`%ProgramData%\openwave-fx\config.toml`, not in the user's profile. A thread
+checks the file 4 times a second; on a change it builds the new chain off the
+audio thread and offers it. The audio thread only *tries* a lock to swap it
+in (it never waits) and leaves the old chain to be freed by that thread. A
+broken file keeps the running chain.
+
+If dragging a knob in an app needs faster updates than that, a named pipe
+(with an ACL that lets the user's session write to it) can carry single
+parameter changes into the same handoff.
 
 ## VST3 plugins
 
