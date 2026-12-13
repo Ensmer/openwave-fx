@@ -211,6 +211,12 @@ pub const CONFIG_ENV: &str = "OPENWAVE_FX_CONFIG";
 
 /// `%ProgramData%\openwave-fx\config.toml` on Windows, `$XDG_CONFIG_HOME`
 /// (or `~/.config`) elsewhere; [`CONFIG_ENV`] overrides it.
+/// The audio filter's log, next to the config: the filter's account (LOCAL
+/// SERVICE) can create files there, and anyone can read them.
+pub fn log_path() -> Result<PathBuf> {
+    Ok(default_path()?.with_file_name("openwave-fx.log"))
+}
+
 pub fn default_path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os(CONFIG_ENV) {
         return Ok(PathBuf::from(path));

@@ -1,27 +1,16 @@
 //! `fxtool log`: shows the audio filter's log, then follows it.
 //!
-//! The filter runs inside `audiodg.exe` as LOCAL SERVICE and writes
-//! `openwave-fx.log` to that account's temporary folder, which only
-//! administrators (and the service) may read.
+//! The filter runs inside `audiodg.exe` and writes `openwave-fx.log` next to
+//! its config file.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-
-/// The name the filter writes (`LOG_FILE` in the filter's crate).
-const LOG_FILE: &str = "openwave-fx.log";
+use openwave_fx_control::config::log_path;
 
 /// Lines shown from before `fxtool log` started.
 const BACKLOG: usize = 40;
-
-fn path() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
-        .join(r"ServiceProfiles\LocalService\AppData\Local\Temp")
-        .join(LOG_FILE)
-}
 
 /// `1765660000.123 [4242] text`, with the time as UTC `hh:mm:ss.mmm`.
 fn pretty(line: &str) -> String {
@@ -43,7 +32,7 @@ fn pretty(line: &str) -> String {
 
 /// Prints the end of the log, then new lines as they come (Ctrl+C to stop).
 pub fn run() -> Result<()> {
-    let path = path();
+    let path = log_path()?;
     println!("{} (times in UTC; Ctrl+C to stop)", path.display());
     let mut pos = 0u64;
     let mut partial = String::new();
@@ -83,7 +72,7 @@ pub fn run() -> Result<()> {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                bail!("reading the filter's log needs an administrator terminal");
+                bail!("reading the filter's log was refused");
             }
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         }

@@ -1,4 +1,4 @@
-﻿//! Loads the built DLL and drives it the way Windows' audio engine does,
+//! Loads the built DLL and drives it the way Windows' audio engine does,
 //! without installing it: class factory, Initialize with an endpoint property
 //! store, format negotiation, LockForProcess, APOProcess, live config changes.
 
@@ -87,8 +87,27 @@ const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 type GetClassObject =
     unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
 
+/// This run's folder for the config and the filter's log, set before any
+/// test creates the filter, so nothing reaches the real ones in ProgramData.
+fn test_dir() -> &'static PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("openwave-fx-dll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: once, before any test in this binary loads the DLL.
+        unsafe {
+            std::env::set_var(
+                openwave_fx_control::config::CONFIG_ENV,
+                dir.join("config.toml"),
+            )
+        };
+        dir
+    })
+}
+
 /// The APO, created through the DLL's own exports.
 fn create() -> IAudioProcessingObject {
+    test_dir();
     // Next to the test (deps/) or in the profile folder further up,
     // depending on cargo's build-dir layout.
     let exe = std::env::current_exe().unwrap();
@@ -174,12 +193,9 @@ impl Block {
 
 #[test]
 fn runs_effects_from_the_config_like_the_audio_engine() {
-    let dir = std::env::temp_dir().join(format!("openwave-fx-dll-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir();
     let config = dir.join("config.toml");
     write_config(&config, 6.0206);
-    // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var(openwave_fx_control::config::CONFIG_ENV, &config) };
 
     let apo = create();
     let reg = unsafe { apo.GetRegistrationProperties() }.unwrap();
@@ -283,7 +299,12 @@ fn runs_effects_from_the_config_like_the_audio_engine() {
     drop(ManuallyDrop::into_inner(din.pFormat));
     drop(ManuallyDrop::into_inner(dout.pFormat));
     drop(ManuallyDrop::into_inner(init.pAPOEndpointProperties));
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        std::fs::read_to_string(dir.join("openwave-fx.log"))
+            .unwrap()
+            .contains("effects running"),
+        "the filter logs next to its config"
+    );
 }
 
 #[test]

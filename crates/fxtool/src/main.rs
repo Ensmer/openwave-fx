@@ -81,8 +81,7 @@ enum Command {
     },
     /// Show which microphones have the audio filter
     Status,
-    /// Show the audio filter's log and follow it (needs an
-    /// administrator)
+    /// Show the audio filter's log and follow it
     Log,
 }
 
