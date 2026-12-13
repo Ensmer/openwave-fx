@@ -98,8 +98,9 @@ impl Handoff {
     }
 }
 
-/// Calls `on_error` with the reason a chain could not be built.
-pub type ErrorSink = Box<dyn Fn(&str) + Send>;
+/// Where the watcher reports: a changed chain, or why the file was not used
+/// (prefixed `config error: `).
+pub type Log = Box<dyn Fn(&str) + Send>;
 
 /// Rebuilds the chain whenever the config file changes, and offers it.
 pub struct Watcher {
@@ -120,7 +121,7 @@ impl Watcher {
         path: PathBuf,
         stream: Stream,
         handoff: Arc<Handoff>,
-        on_error: ErrorSink,
+        log: Log,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -137,9 +138,15 @@ impl Watcher {
                     }
                     seen = now;
                     match load_chain(&path, &stream) {
-                        Ok(chain) => handoff.offer(chain),
+                        Ok(chain) => {
+                            log(&format!(
+                                "config changed: {} effects",
+                                chain.as_ref().map_or(0, Chain::len)
+                            ));
+                            handoff.offer(chain)
+                        }
                         // A half-written or broken file: keep what runs.
-                        Err(e) => on_error(&e),
+                        Err(e) => log(&format!("config error: {e}")),
                     }
                 }
             })?;
@@ -277,10 +284,17 @@ mod tests {
         assert!(wait_for(&mut active, 0.125));
         std::fs::write(&path, "not toml [").unwrap();
         let start = Instant::now();
-        while errors.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        let has_error = || {
+            errors
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.starts_with("config error: "))
+        };
+        while !has_error() && start.elapsed() < Duration::from_secs(5) {
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(!errors.lock().unwrap().is_empty());
+        assert!(has_error());
         assert!(
             wait_for(&mut active, 0.125),
             "a broken file keeps what runs"

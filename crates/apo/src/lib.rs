@@ -95,6 +95,7 @@ mod dll {
             if !punkouter.is_null() {
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
+            crate::log("created");
             let apo: IUnknown = Apo::default().into();
             unsafe { apo.query(riid, ppvobject).ok() }
         }

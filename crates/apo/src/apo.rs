@@ -13,6 +13,7 @@
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use openwave_fx_dsp::Chain;
@@ -45,6 +46,26 @@ fn float_format(t: &IAudioMediaType) -> Result<UNCOMPRESSEDAUDIOFORMAT> {
     Ok(f)
 }
 
+/// A format for messages, e.g. "48000 Hz, 1 ch, 32-bit float".
+fn describe(t: &IAudioMediaType) -> String {
+    let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+    if unsafe { t.GetUncompressedAudioFormat(&mut f) }.is_err() {
+        return "(unknown format)".into();
+    }
+    let kind = if f.guidFormatType == IEEE_FLOAT {
+        "float"
+    } else {
+        "integer"
+    };
+    format!(
+        "{} Hz, {} ch, {}-bit {kind} in {} bytes",
+        f.fFramesPerSecond,
+        f.dwSamplesPerFrame,
+        f.dwValidBitsPerSample,
+        f.dwBytesPerSampleContainer
+    )
+}
+
 /// Input and output are the same buffer and format: the filter changes
 /// samples, not the format.
 fn check_format(
@@ -52,7 +73,8 @@ fn check_format(
     requested: Ref<IAudioMediaType>,
 ) -> Result<IAudioMediaType> {
     let requested = requested.ok()?;
-    let f = float_format(requested)?;
+    let f = float_format(requested)
+        .inspect_err(|_| log(&format!("format refused: {}", describe(requested))))?;
     if let Some(o) = opposite.as_ref() {
         let o = float_format(o)?;
         if o.dwSamplesPerFrame != f.dwSamplesPerFrame || o.fFramesPerSecond != f.fFramesPerSecond {
@@ -101,6 +123,10 @@ struct Rt {
 pub struct Apo {
     setup: Mutex<Setup>,
     rt: Mutex<Rt>,
+    /// The stream's channels, for the audio thread when `rt` is busy.
+    channels: AtomicUsize,
+    /// Whether this stream's first block was reported.
+    reported: AtomicBool,
     handoff: Arc<Handoff>,
 }
 
@@ -198,6 +224,14 @@ impl IAudioProcessingObject_Impl for Apo_Impl {
                 Err(e) => log(&format!("no config path: {e:#}")),
             }
         }
+        log(&format!(
+            "initialized ({size} bytes): endpoint {}, config {}",
+            setup.endpoint.as_deref().unwrap_or("unknown"),
+            setup
+                .config
+                .as_ref()
+                .map_or("none".into(), |p| p.display().to_string())
+        ));
         setup.initialized = true;
         Ok(())
     }
@@ -271,10 +305,26 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
             channels: f.dwSamplesPerFrame as usize,
         };
         let chain = self.build(&setup, &stream);
+        log(&format!(
+            "stream {} Hz, {} ch, endpoint {}: {}",
+            stream.sample_rate,
+            stream.channels,
+            if stream.endpoint.is_empty() {
+                "unknown"
+            } else {
+                &stream.endpoint
+            },
+            match &chain {
+                Some(c) => format!("{} effects", c.len()),
+                None => "no effects for this mic".into(),
+            }
+        ));
         {
             let mut rt = self.rt();
             rt.active = chain;
             rt.channels = stream.channels;
+            self.channels.store(stream.channels, Ordering::Relaxed);
+            self.reported.store(false, Ordering::Relaxed);
         }
         if let Some(path) = setup.config.clone() {
             match Watcher::start(path, stream.clone(), self.handoff.clone(), Box::new(log)) {
@@ -297,6 +347,7 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
         let mut rt = self.rt();
         rt.active = None;
         rt.channels = 0;
+        self.channels.store(0, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -327,13 +378,31 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
 
         // Never wait on the audio thread: if setup holds the state, the
         // block passes through unchanged.
+        let channels = self.channels.load(Ordering::Relaxed);
+        let samples = frames as usize * channels;
         let Ok(mut rt) = self.rt.try_lock() else {
-            copy(input, output, frames as usize);
+            copy(input, output, samples);
             return;
         };
-        let samples = frames as usize * rt.channels;
         copy(input, output, samples);
         self.handoff.take(&mut rt.active);
+        if !self.reported.swap(true, Ordering::Relaxed) {
+            // Once per stream: the one message (and allocation) the audio
+            // thread makes, to show the filter is in the path.
+            log(&format!(
+                "first block: {frames} frames, {}, {}",
+                if input.u32BufferFlags == BUFFER_SILENT {
+                    "silent"
+                } else {
+                    "sound"
+                },
+                if rt.active.is_some() {
+                    "effects running"
+                } else {
+                    "passing through"
+                }
+            ));
+        }
         let Some(chain) = rt.active.as_mut() else {
             return;
         };
@@ -350,6 +419,7 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
             // A bug in an effect must not take down Windows audio: stop
             // running effects on this stream. (The block may be part-done.)
             rt.active = None;
+            log("an effect failed; effects are off for this stream");
         }
     }
 

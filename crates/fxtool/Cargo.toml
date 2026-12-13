@@ -19,3 +19,10 @@ openwave-fx-dsp.workspace = true
 [target.'cfg(windows)'.dependencies]
 openwave-fx-apo = { path = "../apo" }
 openwave-fx-install = { path = "../install" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
