@@ -1,5 +1,5 @@
 name = "Robot"
-description = "Metallic robot voice."
+description = "Metallic robot voice that stays easy to understand."
 
 [[effect]]
 type = "high-pass"
@@ -8,7 +8,7 @@ frequency = 120
 [[effect]]
 type = "ring-mod"
 frequency = 45
-mix = 0.85
+mix = 0.6
 
 [[effect]]
 type = "compressor"
