@@ -144,6 +144,9 @@ enum EffectCommand {
 enum PluginCommand {
     /// The installed plugins, and which the audio filter may load
     List,
+    /// Folders of plugins beside the system VST3 one
+    #[command(subcommand)]
+    Folder(FolderCommand),
     /// Let the audio filter load a plugin (needs an administrator)
     Allow {
         /// A `.vst3` file, or part of its name
@@ -175,6 +178,16 @@ enum PluginCommand {
         /// A `.vst3` file, or part of its name
         plugin: String,
     },
+}
+
+#[derive(Subcommand)]
+enum FolderCommand {
+    /// The folders plugins are looked for in
+    List,
+    /// Look for plugins in a folder too (needs an administrator)
+    Add { folder: PathBuf },
+    /// Stop looking in a folder (needs an administrator)
+    Remove { folder: PathBuf },
 }
 
 #[derive(clap::Args)]
@@ -303,6 +316,14 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Plugin(command) => match command {
             PluginCommand::List => plugin::list(&path),
+            PluginCommand::Folder(FolderCommand::List) => {
+                plugin::list_folders();
+                Ok(())
+            }
+            PluginCommand::Folder(FolderCommand::Add { folder }) => plugin::add_folder(&folder),
+            PluginCommand::Folder(FolderCommand::Remove { folder }) => {
+                plugin::remove_folder(&folder)
+            }
             PluginCommand::Allow { plugin: p } => plugin::allow(&p, &path, true),
             PluginCommand::Deny { plugin: p } => plugin::allow(&p, &path, false),
             PluginCommand::Add { mic, plugin: p } => plugin::add(&pick(&mic)?, &p, &path),

@@ -107,8 +107,12 @@ parameter changes into the same handoff.
   a mono layout and then crash in it.
 - The config is any user's to edit and the filter runs as `LOCAL SERVICE`, so
   naming a plugin there is not enough: it must be in
-  `%CommonProgramFiles%\VST3` (administrators' to write) and approved under
-  `HKLM\SOFTWARE\openwave-fx\Plugins`. A plugin's saved state still comes from
+  `%CommonProgramFiles%\VST3` (administrators' to write) or a folder listed
+  under `HKLM\SOFTWARE\openwave-fx\Folders`, and approved under
+  `HKLM\SOFTWARE\openwave-fx\Plugins`. In an added folder the plugin's file,
+  the files beside it and every folder above must also be changeable by
+  SYSTEM, Administrators and TrustedInstaller only, on a local drive: owners
+  and allowing ACEs are checked at load. A plugin's saved state still comes from
   that file, so approving one trusts its handling of any state.
 - A plugin shares `audiodg.exe`, so a crash is contained only as far as that
   allows. Calls into it (loading, processing, state, closing) run under

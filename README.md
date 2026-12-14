@@ -56,11 +56,25 @@ A plugin is named by part of its file or effect name, or by its file's path.
 
 The filter runs inside Windows' audio service, so it loads a plugin only if:
 
-- it is installed in `%CommonProgramFiles%\VST3`;
+- it is installed in `%CommonProgramFiles%\VST3`, or in a folder of your own
+  that only administrators can change (below);
 - an administrator approved it with `fxtool plugin allow`;
 - it has not been switched off for crashing (`allow` it again to retry).
 
 A plugin it leaves out is named in `fxtool log`; the other effects still run.
+
+Plugins kept elsewhere need their folder added, from an administrator terminal:
+
+```powershell
+fxtool plugin folder add "D:\VSTPlugins"       # look for plugins there too
+fxtool plugin folder list                      # and `remove` to stop
+```
+
+The filter loads from it only what administrators alone can change, since
+anything another account could swap would run inside Windows' audio service.
+Folders made outside `Program Files` usually let any signed-in user change
+them; `folder add` says so and prints the `icacls` commands that lock one
+down. `fxtool plugin list` names each plugin the filter would refuse, and why.
 
 If a plugin crashes while processing, your voice carries on without it and it
 is started again; a second crash within ten minutes switches it off. Some

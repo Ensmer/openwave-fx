@@ -7,8 +7,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use openwave_fx_control::{Config, EffectConfig, Mic, MicEffect, Vst3Config};
 use openwave_fx_install::{Registry, Value, WinRegistry, is_admin};
 use openwave_fx_vst3_host::{
-    APPROVED_KEY, PluginClass, Policy, State, approval_name, classes, edit_live, installed,
-    is_approved, plugin_folder, resolve,
+    APPROVED_KEY, FOLDERS_KEY, PluginClass, Policy, State, approval_name, classes, custom_folders,
+    edit_live, is_approved, only_admins_can_change, only_admins_can_change_folder, plugin_folder,
+    plugins, resolve,
 };
 
 /// The crash markers the filter keeps next to its config.
@@ -37,8 +38,7 @@ pub fn find(selector: &str) -> Result<PluginClass> {
             .with_context(|| format!("{selector} has no audio effect"));
     }
     let want = selector.to_lowercase();
-    let folder = plugin_folder();
-    let all = installed(&folder);
+    let all = plugins();
     // By file name first, which needs no plugin loaded.
     let mut hits: Vec<PluginClass> = all
         .iter()
@@ -63,9 +63,8 @@ pub fn find(selector: &str) -> Result<PluginClass> {
     match hits.len() {
         1 => Ok(hits.remove(0)),
         0 => bail!(
-            "no plugin matches \"{selector}\"; see `fxtool plugin list` (plugins are looked for in \
-             {})",
-            folder.display()
+            "no plugin matches \"{selector}\"; see `fxtool plugin list` (and `fxtool plugin folder \
+             add` for plugins kept elsewhere)"
         ),
         _ => {
             let names: Vec<&str> = hits.iter().map(|c| c.name.as_str()).collect();
@@ -102,10 +101,9 @@ fn is_this(effect: &EffectConfig, class: &PluginClass) -> bool {
 }
 
 pub fn list(config: &Path) -> Result<()> {
-    let folder = plugin_folder();
-    let all = installed(&folder);
+    let all = plugins();
     if all.is_empty() {
-        println!("No VST3 plugins in {}.", folder.display());
+        println!("No VST3 plugins found; see `fxtool plugin folder list` for where.");
     }
     for dll in all {
         let approved = if Policy::crashed(&markers(config), &dll) {
@@ -115,6 +113,7 @@ pub fn list(config: &Path) -> Result<()> {
         } else {
             "not approved"
         };
+        let refused = refusal(&dll);
         match classes(&dll) {
             Ok(found) => {
                 for c in found {
@@ -125,11 +124,100 @@ pub fn list(config: &Path) -> Result<()> {
                     };
                     println!("{}{by}  [{approved}]", c.name);
                     println!("   {}", c.path.display());
+                    if let Some(why) = &refused {
+                        println!("   the filter won't load it: {why}");
+                    }
                 }
             }
             Err(e) => println!("(unreadable) {e}"),
         }
     }
+    Ok(())
+}
+
+/// Whether `path` is `folder` or inside it, as Windows compares names.
+fn inside(path: &Path, folder: &Path) -> bool {
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(folder))
+}
+
+/// Why the filter would not load the plugin DLL from where it is.
+fn refusal(dll: &Path) -> Option<String> {
+    let dll = PathBuf::from(approval_name(dll).ok()?);
+    if inside(&dll, &plugin_folder()) {
+        return None;
+    }
+    let Some(folder) = custom_folders().into_iter().find(|f| inside(&dll, f)) else {
+        return Some("it is not in a plugin folder; see `fxtool plugin folder add`".into());
+    };
+    only_admins_can_change(&dll, &folder).err()
+}
+
+/// How to leave a folder to administrators alone.
+fn lock_help(folder: &Path) -> String {
+    let f = folder.display();
+    format!(
+        "In an administrator terminal, this leaves the folder to administrators (others can \
+         still read it):\n  icacls \"{f}\" /setowner \"*S-1-5-32-544\" /t\n  icacls \"{f}\" \
+         /inheritance:r /grant:r \"*S-1-5-32-544:(OI)(CI)F\" \"*S-1-5-18:(OI)(CI)F\" \
+         \"*S-1-5-32-545:(OI)(CI)RX\"\n  icacls \"{f}\\*\" /reset /t\nIf the path named above \
+         is a folder higher up, move the plugins somewhere like C:\\Program Files instead."
+    )
+}
+
+pub fn list_folders() {
+    println!("{}  (the system's)", plugin_folder().display());
+    for folder in custom_folders() {
+        println!("{}", folder.display());
+        if let Err(why) = only_admins_can_change_folder(&folder) {
+            println!("   the filter won't load from it: {why}");
+        }
+    }
+}
+
+pub fn add_folder(folder: &Path) -> Result<()> {
+    if !folder.is_dir() {
+        bail!("{} is not a folder", folder.display());
+    }
+    let name = approval_name(folder).map_err(|e| anyhow!(e))?;
+    let folder = PathBuf::from(&name);
+    if folder.parent().is_none() {
+        bail!("give the folder the plugins are in, not a whole drive");
+    }
+    if !is_admin() {
+        bail!("this needs an administrator: run fxtool from an administrator terminal");
+    }
+    WinRegistry.set(FOLDERS_KEY, &name, &Value::dword(1), true)?;
+    println!("Plugins are now looked for in {name} too.");
+    println!("Approve each one for the filter with `fxtool plugin allow`, as usual.");
+    if let Err(why) = only_admins_can_change_folder(&folder) {
+        println!(
+            "\nThe filter won't load from it yet: {why}. It runs inside Windows' audio service, \
+             so it only loads what administrators alone can change.\n{}",
+            lock_help(&folder)
+        );
+    }
+    Ok(())
+}
+
+pub fn remove_folder(folder: &Path) -> Result<()> {
+    // It may be gone by now, so it need not resolve.
+    let name = match approval_name(folder) {
+        Ok(name) => name,
+        Err(_) => std::path::absolute(folder)?.to_string_lossy().into_owned(),
+    };
+    let name = name.trim_end_matches('\\');
+    if !custom_folders()
+        .iter()
+        .any(|f| f.to_string_lossy().eq_ignore_ascii_case(name))
+    {
+        bail!("{name} is not one of the added folders; see `fxtool plugin folder list`");
+    }
+    if !is_admin() {
+        bail!("this needs an administrator: run fxtool from an administrator terminal");
+    }
+    WinRegistry.delete(FOLDERS_KEY, name)?;
+    println!("No longer looking in {name}.");
     Ok(())
 }
 
@@ -143,11 +231,8 @@ pub fn allow(selector: &str, config: &Path, allow: bool) -> Result<()> {
         WinRegistry.set(APPROVED_KEY, &name, &Value::dword(1), true)?;
         Policy::forgive(&markers(config), &class.path).map_err(|e| anyhow!(e))?;
         println!("Approved for the audio filter: {name}");
-        if !Path::new(&name).starts_with(plugin_folder()) {
-            println!(
-                "Note: the filter only loads plugins from {}.",
-                plugin_folder().display()
-            );
+        if let Some(why) = refusal(Path::new(&name)) {
+            println!("Note: the filter won't load it yet: {why}");
         }
     } else {
         WinRegistry.delete(APPROVED_KEY, &name)?;

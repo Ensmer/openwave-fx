@@ -3,7 +3,10 @@
 //! It runs as LOCAL SERVICE inside `audiodg.exe`, and the config naming the
 //! plugins is any user's to edit, so loading takes more than a line there:
 //!
-//! - the file is in the system VST3 folder (administrators' to write);
+//! - the file is in the system VST3 folder (administrators' to write), or in
+//!   a folder an administrator added (`fxtool plugin folder add`, recorded
+//!   under `HKLM\SOFTWARE\openwave-fx\Folders`) where only administrators can
+//!   change it;
 //! - an administrator approved it (`fxtool plugin allow`), recorded under
 //!   `HKLM\SOFTWARE\openwave-fx\Plugins`;
 //! - it has not been marked as crashed. It is if it crashes while loading,
@@ -20,16 +23,24 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use openwave_fx_dsp::Vst3Config;
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::core::HSTRING;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RRF_RT_REG_DWORD, RegCloseKey, RegEnumValueW,
+    RegGetValueW, RegOpenKeyExW,
+};
+use windows::core::{HSTRING, PWSTR};
 
 use crate::crash;
 use crate::module;
 use crate::plugin::{LoadError, Plugin, State};
+use crate::trust::only_admins_can_change;
 
 /// Under `HKEY_LOCAL_MACHINE`: a value per approved plugin, named by its
 /// DLL's path ([`approval_name`]), holding 1.
 pub const APPROVED_KEY: &str = r"SOFTWARE\openwave-fx\Plugins";
+
+/// Under `HKEY_LOCAL_MACHINE`: a value per plugin folder an administrator
+/// added, named by its path.
+pub const FOLDERS_KEY: &str = r"SOFTWARE\openwave-fx\Folders";
 
 /// Audio a new plugin must get through before it is trusted again.
 const PROVEN_SECONDS: f32 = 2.0;
@@ -72,20 +83,81 @@ pub fn is_approved(dll: &Path) -> bool {
     result.is_ok() && value == 1
 }
 
+/// The plugin folders administrators added to the system one.
+pub fn custom_folders() -> Vec<PathBuf> {
+    let mut key = HKEY::default();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(FOLDERS_KEY),
+            None,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if opened.is_err() {
+        return Vec::new();
+    }
+    let mut folders = Vec::new();
+    let mut name = vec![0u16; 16 * 1024];
+    for i in 0.. {
+        let mut len = name.len() as u32;
+        let next = unsafe {
+            RegEnumValueW(
+                key,
+                i,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if next.is_err() {
+            break;
+        }
+        folders.push(PathBuf::from(String::from_utf16_lossy(
+            &name[..len as usize],
+        )));
+    }
+    let _ = unsafe { RegCloseKey(key) };
+    folders.sort();
+    folders
+}
+
+/// Every plugin DLL in the system VST3 folder and the added ones.
+pub fn plugins() -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::iter::once(module::plugin_folder())
+        .chain(custom_folders())
+        .flat_map(|f| module::installed(&f))
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
 /// Where plugins may come from, and where crashes are noted.
 pub struct Policy {
+    /// The system's, trusted as it is.
     pub folder: PathBuf,
+    /// More of them, where each plugin must also be `trusted`.
+    pub added: Vec<PathBuf>,
+    /// Given a plugin DLL and the added folder it is in.
+    pub trusted: fn(&Path, &Path) -> Result<(), String>,
     pub approved: fn(&Path) -> bool,
     /// For the markers; created when needed.
     pub markers: PathBuf,
 }
 
 impl Policy {
-    /// The audio filter's: the system VST3 folder, the registry's approved
-    /// list, and markers in `markers`.
+    /// The audio filter's: the system VST3 folder and the added ones, the
+    /// registry's approved list, and markers in `markers`.
     pub fn system(markers: PathBuf) -> Self {
         Policy {
             folder: module::plugin_folder(),
+            added: custom_folders(),
+            trusted: only_admins_can_change,
             approved: is_approved,
             markers,
         }
@@ -95,13 +167,17 @@ impl Policy {
     fn check(&self, config: &Vst3Config) -> Result<PathBuf, String> {
         let dll = module::resolve(Path::new(&config.path))?;
         let dll = plain(&dll).map_err(|e| format!("{}: {e}", dll.display()))?;
-        let inside = plain(&self.folder).is_ok_and(|f| dll.starts_with(f));
-        if !inside {
-            return Err(format!(
-                "{}: not in {}, so not loaded",
-                dll.display(),
-                self.folder.display()
-            ));
+        let inside = |f: &PathBuf| plain(f).ok().filter(|f| dll.starts_with(f));
+        if inside(&self.folder).is_none() {
+            let Some(folder) = self.added.iter().find_map(inside) else {
+                return Err(format!(
+                    "{}: not in a plugin folder ({}, or one added with `fxtool plugin folder \
+                     add`), so not loaded",
+                    dll.display(),
+                    self.folder.display()
+                ));
+            };
+            (self.trusted)(&dll, &folder).map_err(|e| format!("{e}, so not loaded"))?;
         }
         if !(self.approved)(&dll) {
             return Err(format!(

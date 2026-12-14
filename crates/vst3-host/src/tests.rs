@@ -1,6 +1,7 @@
 //! The host against the test plugin (`crates/test-plugin`): a stereo-only
 //! gain that saves its gain and claims 16 frames of latency.
 
+use crate::{only_admins_can_change, only_admins_can_change_folder};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -129,6 +130,8 @@ fn state_goes_through_the_config() {
 fn policy(dir: &Path) -> Policy {
     Policy {
         folder: dir.join("plugins"),
+        added: Vec::new(),
+        trusted: only_admins_can_change,
         approved: |_| true,
         markers: dir.join("markers"),
     }
@@ -305,4 +308,33 @@ fn a_crash_nothing_catches_turns_the_plugin_off_on_the_way_down() {
         "{:?}",
         markers(&dir)
     );
+}
+
+#[test]
+fn an_added_folder_is_for_plugins_only_administrators_can_change() {
+    let dir = folder();
+    let c = config(&dir);
+    let mut p = policy(&dir);
+    p.folder = dir.join("system");
+    std::fs::create_dir_all(&p.folder).unwrap();
+    assert!(p.load(&c).err().unwrap().contains("not in a plugin folder"));
+    // Added, but this user made it.
+    p.added = vec![dir.join("plugins")];
+    let why = p.load(&c).err().unwrap();
+    assert!(why.contains("can be changed by"), "{why}");
+    p.trusted = |_, _| Ok(());
+    assert!(p.load(&c).is_ok());
+}
+
+#[test]
+fn windows_own_files_are_administrators_only() {
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    // A folder with few files in it, all Windows' own.
+    let folder = windows.join(r"System32\drivers\etc");
+    let hosts = folder.join("hosts");
+    only_admins_can_change(&hosts, &folder).unwrap();
+    only_admins_can_change_folder(&folder).unwrap();
+    assert!(only_admins_can_change_folder(&std::env::temp_dir()).is_err());
+    let share = Path::new(r"\\server\share\x.vst3");
+    assert!(only_admins_can_change(share, Path::new(r"\\server\share")).is_err());
 }
