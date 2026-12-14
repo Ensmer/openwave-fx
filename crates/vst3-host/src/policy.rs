@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use openwave_fx_dsp::{Effect, Vst3Config};
+use openwave_fx_dsp::Vst3Config;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::HSTRING;
 
@@ -111,7 +111,7 @@ impl Policy {
     }
 
     /// The plugin, if the policy lets it load.
-    pub fn load(&self, config: &Vst3Config) -> Result<Box<dyn Effect>, String> {
+    pub fn load(&self, config: &Vst3Config) -> Result<Plugin, String> {
         let dll = self.check(config)?;
         let guard = Guard::arm(&self.markers, &dll)?;
         let mut plugin = Plugin::load(&Vst3Config {
@@ -119,7 +119,7 @@ impl Policy {
             ..config.clone()
         })?;
         plugin.guard = Some(guard);
-        Ok(Box::new(plugin))
+        Ok(plugin)
     }
 
     /// Forgets that the plugin DLL crashed, so it may be tried again.

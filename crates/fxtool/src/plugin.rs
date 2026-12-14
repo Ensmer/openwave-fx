@@ -7,8 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use openwave_fx_control::{Config, EffectConfig, Mic, Vst3Config};
 use openwave_fx_install::{Registry, Value, WinRegistry, is_admin};
 use openwave_fx_vst3_host::{
-    APPROVED_KEY, PluginClass, Policy, approval_name, classes, edit, installed, is_approved,
-    plugin_folder, resolve,
+    APPROVED_KEY, PluginClass, Policy, State, approval_name, classes, edit_live, installed,
+    is_approved, plugin_folder, resolve,
 };
 
 /// The crash markers the filter keeps next to its config.
@@ -193,8 +193,8 @@ pub fn remove(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Opens the editor of the microphone's plugin, and saves what it is set to
-/// when the window closes.
+/// Opens the editor of the microphone's plugin, saving what it is set to as
+/// it changes.
 pub fn editor(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     let class = find(selector)?;
     let config = Config::load(path)?;
@@ -213,20 +213,44 @@ pub fn editor(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
             )
         })?;
     println!(
-        "Editing {} for {}; close its window to save.",
+        "Editing {} for {}: changes are saved, and heard, as you make them. Close its window \
+         when done.",
         class.name, mic.name
     );
-    let state =
-        edit(&current, &format!("{} - {}", class.name, mic.name)).map_err(|e| anyhow!(e))?;
-    let mut updated = current.clone();
-    state.write_to(&mut updated);
-    // Read again: the file may have changed while the editor was open.
-    let mut config = Config::load(path)?;
-    match config.mic_mut(&mic.id, None).effects.get_mut(index) {
-        Some(EffectConfig::Vst3(p)) if p.path == current.path => *p = updated,
-        _ => bail!("the microphone's effects changed while the editor was open; nothing saved"),
-    }
-    config.save(path)?;
+    // Writes a change to this plugin's entry, reading the file again each
+    // time: it may have changed while the editor was open.
+    let save = |change: &dyn Fn(&mut Vst3Config)| -> Result<()> {
+        let mut config = Config::load(path)?;
+        match config.mic_mut(&mic.id, None).effects.get_mut(index) {
+            Some(EffectConfig::Vst3(p)) if p.path == current.path => change(p),
+            _ => bail!("the microphone's effects changed while the editor was open; not saved"),
+        }
+        config.save(path)
+    };
+    let mut failed = false;
+    let state = edit_live(
+        &current,
+        &format!("{} - {}", class.name, mic.name),
+        |component| {
+            let state = State {
+                component: Some(component.to_vec()),
+                controller: None,
+            };
+            let result = save(&|p| {
+                let mut new = p.clone();
+                state.write_to(&mut new);
+                p.state = new.state;
+            });
+            // Say so once, not at every move of a knob.
+            if let Err(e) = result
+                && !std::mem::replace(&mut failed, true)
+            {
+                eprintln!("{e:#}");
+            }
+        },
+    )
+    .map_err(|e| anyhow!(e))?;
+    save(&|p| state.write_to(p))?;
     println!("Saved to {}.", path.display());
     Ok(())
 }

@@ -29,4 +29,5 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+openwave-fx-test-plugin = { path = "../test-plugin" }
 windows = { workspace = true, features = ["Win32_System_LibraryLoader"] }

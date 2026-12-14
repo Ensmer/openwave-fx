@@ -11,25 +11,6 @@ use crate::{Plugin, Policy, State, classes, installed, take_errors};
 
 const RATE: f32 = 48_000.0;
 
-/// The test plugin's DLL, as this build made it.
-fn built() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let name = "openwave_fx_test_plugin.dll";
-    let mut found = Vec::new();
-    for dir in exe.ancestors() {
-        found.push(dir.join(name));
-        if let Ok(builds) = std::fs::read_dir(dir.join("build").join("openwave-fx-test-plugin")) {
-            found.extend(builds.flatten().map(|b| b.path().join("out").join(name)));
-        }
-    }
-    found
-        .into_iter()
-        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
-        .max()
-        .map(|(_, p)| p)
-        .unwrap_or_else(|| panic!("{name} not built near {}", exe.display()))
-}
-
 /// A new folder holding the plugin as `Test.vst3`, a bundle like a real one.
 fn folder() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -40,7 +21,7 @@ fn folder() -> PathBuf {
     ));
     let inner = dir.join(r"plugins\Test.vst3\Contents\x86_64-win");
     std::fs::create_dir_all(&inner).unwrap();
-    std::fs::copy(built(), inner.join("Test.vst3")).unwrap();
+    std::fs::copy(openwave_fx_test_plugin::dll(), inner.join("Test.vst3")).unwrap();
     dir
 }
 
@@ -118,6 +99,21 @@ fn saves_what_changes() {
 }
 
 #[test]
+fn a_remote_changes_the_running_plugin_until_it_closes() {
+    let dir = folder();
+    let mut plugin = Plugin::load(&config(&dir)).unwrap();
+    plugin.prepare(RATE, 1);
+    let remote = plugin.remote();
+    let mut louder = config(&dir);
+    gain(1.0).write_to(&mut louder);
+    assert!(remote.set_state(&louder));
+    assert!(all_near(&run(&mut plugin, 1, 8), 0.5));
+    assert!(!remote.set_state(&config(&dir)), "no settings to give");
+    drop(plugin);
+    assert!(!remote.set_state(&louder), "closed");
+}
+
+#[test]
 fn state_goes_through_the_config() {
     let mut c = Vst3Config::default();
     let state = State {
@@ -182,7 +178,7 @@ fn the_marker_goes_once_the_plugin_is_proven_or_closed() {
     drop(one);
     assert_eq!(markers(&dir).len(), 1, "the other is still new");
     two.prepare(RATE, 1);
-    run(two.as_mut(), 1, 3 * RATE as usize);
+    run(&mut two, 1, 3 * RATE as usize);
     let start = Instant::now();
     while !markers(&dir).is_empty() && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(20));

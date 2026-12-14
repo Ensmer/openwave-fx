@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use openwave_fx_dsp::{Effect, Vst3Config};
 use vst3::Steinberg::Vst::*;
@@ -34,6 +35,9 @@ use windows::core::{HSTRING, w};
 use crate::com::{Edits, Handler, Stream, host};
 use crate::module;
 use crate::plugin::{Plugin, State};
+
+/// How often, at most, a change is reported while the editor is open.
+const REPORT: Duration = Duration::from_millis(200);
 
 /// What the window procedure needs.
 #[derive(Clone)]
@@ -205,6 +209,17 @@ fn give_state(data: &[u8], set: impl FnOnce(*mut IBStream) -> tresult) {
 /// the user closes the window; returns the state then. Blocks, and runs this
 /// thread's messages: call it from a thread that does nothing else with COM.
 pub fn edit(config: &Vst3Config, title: &str) -> Result<State, String> {
+    edit_live(config, title, |_| {})
+}
+
+/// [`edit`], also calling `changed` with the processor's new state as the
+/// user changes things, a few times a second at most: what to save for the
+/// change to be heard while the editor is open.
+pub fn edit_live(
+    config: &Vst3Config,
+    title: &str,
+    mut changed: impl FnMut(&[u8]),
+) -> Result<State, String> {
     // Editors use drag and drop and the clipboard, which want OLE; and they
     // draw at the monitor's own scale.
     unsafe {
@@ -255,7 +270,7 @@ pub fn edit(config: &Vst3Config, title: &str) -> Result<State, String> {
             return Err("its editor is not a Windows one".to_string());
         }
         let plugin = Rc::new(RefCell::new(plugin));
-        run_window(title, view, plugin.clone(), edits.clone())?;
+        run_window(title, view, plugin.clone(), edits.clone(), &mut changed)?;
         let plugin = plugin.borrow();
         Ok(State {
             component: plugin.component_state().filter(|d| !d.is_empty()),
@@ -282,6 +297,7 @@ fn run_window(
     view: ComPtr<IPlugView>,
     plugin: Rc<RefCell<Plugin>>,
     edits: Edits,
+    changed: &mut dyn FnMut(&[u8]),
 ) -> Result<(), String> {
     let fail = |e: windows::core::Error| format!("cannot open a window: {}", e.message());
     let instance = unsafe { GetModuleHandleW(None) }.map_err(fail)?;
@@ -356,10 +372,20 @@ fn run_window(
             size.bottom - size.top,
         );
     }
+    // Compared with the state rather than the edits: loading one of its own
+    // presets changes a plugin without an edit per parameter.
+    let state = |p: &RefCell<Plugin>| {
+        p.try_borrow()
+            .ok()
+            .and_then(|p| p.component_state())
+            .filter(|d| !d.is_empty())
+    };
+    let mut reported = state(&plugin);
+    let mut looked = Instant::now();
     OPEN.with(|o| {
         *o.borrow_mut() = Some(Open {
             view,
-            plugin,
+            plugin: plugin.clone(),
             edits,
         })
     });
@@ -373,6 +399,14 @@ fn run_window(
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
+            if message.message == WM_TIMER && looked.elapsed() >= REPORT {
+                looked = Instant::now();
+                let now = state(&plugin);
+                if now.is_some() && now != reported {
+                    reported = now;
+                    changed(reported.as_deref().unwrap_or_default());
+                }
+            }
         }
         let _ = KillTimer(Some(window), 1);
     }

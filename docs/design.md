@@ -77,6 +77,12 @@ audio thread and offers it. The audio thread only *tries* a lock to swap it
 in (it never waits) and leaves the old chain to be freed by that thread. A
 broken file keeps the running chain.
 
+When only plugins' settings changed, the chain is not rebuilt: the thread
+gives each running plugin its new state (`setState`, which VST3 lets a host
+call while the plugin processes), so there is no gap and nothing is reloaded.
+This is how a plugin is heard while its editor is open, which saves the
+processor's state at most 5 times a second.
+
 If dragging a knob in an app needs faster updates than that, a named pipe
 (with an ACL that lets the user's session write to it) can carry single
 parameter changes into the same handoff.
@@ -90,7 +96,8 @@ parameter changes into the same handoff.
   `Chain::with_plugins` takes the loader, so `dsp` stays free of I/O.
 - The filter runs a plugin headless from its saved state. Its editor opens in
   `fxtool` (`vst3-host::edit`), which passes what changes on to the plugin's
-  processor and saves both halves' state when the window closes.
+  processor and saves as it changes; the editor's own state is saved when the
+  window closes.
 - A mono stream is processed as stereo and averaged back: some plugins accept
   a mono layout and then crash in it.
 - The config is any user's to edit and the filter runs as `LOCAL SERVICE`, so

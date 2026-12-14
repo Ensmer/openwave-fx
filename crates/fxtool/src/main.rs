@@ -124,7 +124,7 @@ enum PluginCommand {
         /// A `.vst3` file, or part of its name
         plugin: String,
     },
-    /// Open the editor of a microphone's plugin; closing it saves
+    /// Open the editor of a microphone's plugin; changes are heard as you make them
     Edit {
         /// A number from `fxtool mics`, an id, or part of the name
         mic: String,

@@ -25,7 +25,7 @@ use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVaria
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::{GUID, Ref, Result, implement};
 
-use crate::engine::{Handoff, Stream, Watcher, load_chain};
+use crate::engine::{Handoff, Loaded, Stream, Watcher, load_chain};
 use crate::{CLSID, log};
 
 /// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`: 32-bit float samples.
@@ -259,15 +259,14 @@ impl Apo {
     }
 
     /// The chain for `stream`; logs why there is none.
-    fn build(&self, setup: &Setup, stream: &Stream) -> Option<Chain> {
-        let path = setup.config.as_ref()?;
-        match load_chain(path, stream, &log) {
-            Ok(chain) => chain,
-            Err(e) => {
-                log(&format!("{}: {e}", path.display()));
-                None
-            }
-        }
+    fn build(&self, setup: &Setup, stream: &Stream) -> Loaded {
+        let Some(path) = setup.config.as_ref() else {
+            return Loaded::default();
+        };
+        load_chain(path, stream, &log).unwrap_or_else(|e| {
+            log(&format!("{}: {e}", path.display()));
+            Loaded::default()
+        })
     }
 }
 
@@ -275,7 +274,9 @@ impl IAudioProcessingObject_Impl for Apo_Impl {
     fn Reset(&self) -> Result<()> {
         let setup = self.setup();
         if let Some(stream) = &setup.stream {
-            let chain = self.build(&setup, stream);
+            // The watcher finds its handles closed at the next change, and
+            // rebuilds.
+            let chain = self.build(&setup, stream).chain;
             self.rt().active = chain;
         }
         Ok(())
@@ -441,7 +442,7 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
             } else {
                 vec![0.0; input.u32MaxFrameCount as usize * stream.channels]
             };
-            let chain = self.build(&setup, &stream);
+            let Loaded { chain, live } = self.build(&setup, &stream);
             log(&format!(
                 "stream {} Hz, {} ch{}, endpoint {}: {}",
                 stream.sample_rate,
@@ -471,7 +472,13 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
                 self.reported.store(false, Ordering::Relaxed);
             }
             if let Some(path) = setup.config.clone() {
-                match Watcher::start(path, stream.clone(), self.handoff.clone(), Box::new(log)) {
+                match Watcher::start(
+                    path,
+                    stream.clone(),
+                    live,
+                    self.handoff.clone(),
+                    Box::new(log),
+                ) {
                     Ok(w) => setup.watcher = Some(w),
                     Err(e) => log(&format!("cannot watch the config: {e}")),
                 }

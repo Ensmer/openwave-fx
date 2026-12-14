@@ -15,6 +15,26 @@ use vst3::{Class, ComRef, ComWrapper, uid};
 pub const LATENCY: u32 = 16;
 pub const NAME: &str = "openwave-fx test gain";
 
+/// The plugin's DLL, as this build made it: for tests, run from the build
+/// folder.
+pub fn dll() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("the test's path");
+    let name = "openwave_fx_test_plugin.dll";
+    let mut found = Vec::new();
+    for dir in exe.ancestors() {
+        found.push(dir.join(name));
+        if let Ok(builds) = std::fs::read_dir(dir.join("build").join("openwave-fx-test-plugin")) {
+            found.extend(builds.flatten().map(|b| b.path().join("out").join(name)));
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max()
+        .map(|(_, p)| p)
+        .unwrap_or_else(|| panic!("{name} not built near {}", exe.display()))
+}
+
 const PROCESSOR: TUID = uid(0x0BADCAFE, 0x11112222, 0x33334444, 0x55556666);
 const CONTROLLER: TUID = uid(0x0BADCAFE, 0x11112222, 0x33334444, 0x77778888);
 

@@ -9,7 +9,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use openwave_fx_control::{Config, MicConfig};
-use openwave_fx_dsp::{Chain, Effect, Vst3Config};
+use openwave_fx_dsp::{Chain, Effect, EffectConfig, Vst3Config};
+#[cfg(windows)]
+use openwave_fx_vst3_host::{Plugin, Remote};
 
 /// How often the config file is checked for changes.
 pub const POLL: Duration = Duration::from_millis(250);
@@ -38,36 +40,121 @@ pub fn mic_for<'a>(config: &'a Config, endpoint: &str) -> Option<&'a MicConfig> 
 /// A plugin, through the policy for what may load in the audio engine; crash
 /// markers go next to the config at `path`.
 #[cfg(windows)]
-fn load_plugin(path: &Path, plugin: &Vst3Config) -> Result<Box<dyn Effect>, String> {
+fn load_plugin(path: &Path, plugin: &Vst3Config) -> Result<Plugin, String> {
     openwave_fx_vst3_host::Policy::system(path.with_file_name("plugins")).load(plugin)
 }
 
 #[cfg(not(windows))]
-fn load_plugin(_path: &Path, plugin: &Vst3Config) -> Result<Box<dyn Effect>, String> {
+type Plugin = openwave_fx_dsp::Gain;
+#[cfg(not(windows))]
+fn load_plugin(_path: &Path, plugin: &Vst3Config) -> Result<Plugin, String> {
     Err(format!("{}: VST3 plugins run on Windows only", plugin.path))
 }
 
+/// What a chain was built from, and the way to its plugins while it runs.
+#[derive(Default)]
+pub struct Live {
+    effects: Vec<EffectConfig>,
+    /// One per plugin in `effects`, in order; `None`: it was left out.
+    #[cfg(windows)]
+    plugins: Vec<Option<Remote>>,
+}
+
+impl Live {
+    /// Makes the running chain match `effects` without rebuilding it, which
+    /// works when nothing but plugins' settings differ: they take theirs as
+    /// they run, so tuning one in its editor is heard without a gap. `false`:
+    /// the chain must be rebuilt.
+    pub fn update(&mut self, effects: &[EffectConfig]) -> bool {
+        if effects.len() != self.effects.len() {
+            return false;
+        }
+        let mut plugin = 0;
+        let mut changes = Vec::new();
+        for (old, new) in self.effects.iter().zip(effects) {
+            if let (EffectConfig::Vst3(old), EffectConfig::Vst3(new)) = (old, new) {
+                // One left out is tried again: by rebuilding.
+                if !self.runs(plugin) || old.path != new.path || old.class != new.class {
+                    return false;
+                }
+                if old.state != new.state {
+                    changes.push((plugin, new));
+                }
+                plugin += 1;
+            } else if old != new {
+                return false;
+            }
+        }
+        if !changes.into_iter().all(|(i, new)| self.set(i, new)) {
+            return false;
+        }
+        self.effects = effects.to_vec();
+        true
+    }
+
+    #[cfg(windows)]
+    fn runs(&self, plugin: usize) -> bool {
+        self.plugins.get(plugin).is_some_and(Option::is_some)
+    }
+
+    #[cfg(windows)]
+    fn set(&self, plugin: usize, config: &Vst3Config) -> bool {
+        self.plugins[plugin]
+            .as_ref()
+            .is_some_and(|p| p.set_state(config))
+    }
+
+    #[cfg(not(windows))]
+    fn runs(&self, _plugin: usize) -> bool {
+        false
+    }
+
+    #[cfg(not(windows))]
+    fn set(&self, _plugin: usize, _config: &Vst3Config) -> bool {
+        false
+    }
+}
+
+/// A chain ready to run (`None`: nothing to run), and its [`Live`].
+#[derive(Default)]
+pub struct Loaded {
+    pub chain: Option<Chain>,
+    pub live: Live,
+}
+
+/// The effects the config file at `path` gives `stream`'s microphone.
+fn effects_for(path: &Path, stream: &Stream) -> Result<Vec<EffectConfig>, String> {
+    let config = Config::load(path).map_err(|e| format!("{e:#}"))?;
+    match mic_for(&config, &stream.endpoint) {
+        Some(mic) => mic.chain().map_err(|e| format!("{e:#}")),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// The chain for `stream` from the config file at `path`, prepared and ready
-/// to run. `Ok(None)`: nothing to run (no file, no entry, disabled, empty).
+/// to run. No chain: nothing to run (no file, no entry, disabled, empty).
 /// A plugin that cannot run is left out, and `log` told why; the other
 /// effects still run.
-pub fn load_chain(
-    path: &Path,
+pub fn load_chain(path: &Path, stream: &Stream, log: &dyn Fn(&str)) -> Result<Loaded, String> {
+    let effects = effects_for(path, stream)?;
+    build(effects, stream, log, |plugin| load_plugin(path, plugin))
+}
+
+fn build(
+    effects: Vec<EffectConfig>,
     stream: &Stream,
     log: &dyn Fn(&str),
-) -> Result<Option<Chain>, String> {
-    let config = Config::load(path).map_err(|e| format!("{e:#}"))?;
-    let Some(mic) = mic_for(&config, &stream.endpoint) else {
-        return Ok(None);
-    };
-    let effects = mic.chain().map_err(|e| format!("{e:#}"))?;
-    if effects.is_empty() {
-        return Ok(None);
-    }
-    let mut chain = Chain::with_plugins(&effects, |plugin| {
-        Ok(load_plugin(path, plugin)
+    load: impl Fn(&Vst3Config) -> Result<Plugin, String>,
+) -> Result<Loaded, String> {
+    #[cfg(windows)]
+    let mut plugins = Vec::new();
+    let mut chain = Chain::with_plugins(&effects, |config| {
+        let plugin = load(config)
             .map_err(|e| log(&format!("plugin left out: {e}")))
-            .ok())
+            .ok();
+        #[cfg(windows)]
+        plugins.push(plugin.as_ref().map(Plugin::remote));
+        Ok(plugin.map(|p| Box::new(p) as Box<dyn Effect>))
     })
     .map_err(|e| e.to_string())?;
     chain.prepare(stream.sample_rate, stream.channels);
@@ -75,7 +162,14 @@ pub fn load_chain(
     for e in openwave_fx_vst3_host::take_errors() {
         log(&format!("plugin not running: {e}"));
     }
-    Ok((!chain.is_empty()).then_some(chain))
+    Ok(Loaded {
+        chain: (!chain.is_empty()).then_some(chain),
+        live: Live {
+            effects,
+            #[cfg(windows)]
+            plugins,
+        },
+    })
 }
 
 /// Hands chains built elsewhere to the audio thread, which never waits for
@@ -151,10 +245,11 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 
 impl Watcher {
     /// Watches `path`; the chain offered so far was built from the file as it
-    /// is now.
+    /// is now, and `live` came with it.
     pub fn start(
         path: PathBuf,
         stream: Stream,
+        mut live: Live,
         handoff: Arc<Handoff>,
         log: Log,
     ) -> std::io::Result<Self> {
@@ -172,13 +267,19 @@ impl Watcher {
                         continue;
                     }
                     seen = now;
+                    // Only plugins' settings, or nothing of this mic's: no
+                    // new chain.
+                    if effects_for(&path, &stream).is_ok_and(|e| live.update(&e)) {
+                        continue;
+                    }
                     match load_chain(&path, &stream, &*log) {
-                        Ok(chain) => {
+                        Ok(loaded) => {
                             log(&format!(
                                 "config changed: {} effects",
-                                chain.as_ref().map_or(0, Chain::len)
+                                loaded.chain.as_ref().map_or(0, Chain::len)
                             ));
-                            handoff.offer(chain)
+                            live = loaded.live;
+                            handoff.offer(loaded.chain)
                         }
                         // A half-written or broken file: keep what runs.
                         Err(e) => log(&format!("config error: {e}")),
@@ -249,17 +350,20 @@ mod tests {
     fn loads_the_mic_chain() {
         let path = temp("load.toml");
         assert!(
-            load_chain(&path, &stream(), &|_| {}).unwrap().is_none(),
+            load_chain(&path, &stream(), &|_| {})
+                .unwrap()
+                .chain
+                .is_none(),
             "no file"
         );
         std::fs::write(&path, gain_config(6.0206)).unwrap();
-        let mut chain = load_chain(&path, &stream(), &|_| {}).unwrap();
+        let mut chain = load_chain(&path, &stream(), &|_| {}).unwrap().chain;
         assert!((run(&mut chain) - 0.5).abs() < 1e-3);
         let other = Stream {
             endpoint: "{00000000-0000-0000-0000-000000000000}".into(),
             ..stream()
         };
-        assert!(load_chain(&path, &other, &|_| {}).unwrap().is_none());
+        assert!(load_chain(&path, &other, &|_| {}).unwrap().chain.is_none());
         std::fs::write(&path, "[[mic]]\nid = 3\n").unwrap();
         assert!(load_chain(&path, &stream(), &|_| {}).is_err());
     }
@@ -273,16 +377,54 @@ mod tests {
         );
         std::fs::write(&path, text).unwrap();
         let said = Mutex::new(Vec::new());
-        let mut chain = load_chain(&path, &stream(), &|m| {
+        let mut loaded = load_chain(&path, &stream(), &|m| {
             said.lock().unwrap().push(m.to_string())
         })
         .unwrap();
+        let effects = effects_for(&path, &stream()).unwrap();
+        assert!(
+            !loaded.live.update(&effects),
+            "a plugin left out is retried"
+        );
+        let mut chain = loaded.chain;
         assert!((run(&mut chain) - 0.5).abs() < 1e-3, "the gain still runs");
         let said = said.into_inner().unwrap();
         assert!(
             said.len() == 1 && said[0].starts_with("plugin left out: "),
             "{said:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_plugins_new_settings_reach_it_as_it_runs() {
+        use openwave_fx_vst3_host::State;
+
+        let config = |gain: f64| {
+            let mut plugin = Vst3Config {
+                path: openwave_fx_test_plugin::dll().display().to_string(),
+                ..Default::default()
+            };
+            State {
+                component: Some(gain.to_le_bytes().to_vec()),
+                controller: None,
+            }
+            .write_to(&mut plugin);
+            vec![EffectConfig::Vst3(plugin)]
+        };
+        let load = |c: &Vst3Config| Plugin::load(c);
+        let mut loaded = build(config(0.25), &stream(), &|m| panic!("{m}"), load).unwrap();
+        assert!((run(&mut loaded.chain) - 0.125).abs() < 1e-6);
+        assert!(loaded.live.update(&config(0.25)), "nothing changed");
+        assert!(loaded.live.update(&config(1.0)));
+        assert!((run(&mut loaded.chain) - 0.5).abs() < 1e-6, "same chain");
+        // Anything else about the chain rebuilds it.
+        let mut more = config(1.0);
+        more.push(EffectConfig::Gain { gain: 1.0 });
+        assert!(!loaded.live.update(&more));
+        // So does a plugin that has been closed.
+        loaded.chain = None;
+        assert!(!loaded.live.update(&config(0.5)));
     }
 
     #[test]
@@ -315,12 +457,14 @@ mod tests {
         let path = temp("watch.toml");
         std::fs::write(&path, gain_config(6.0206)).unwrap();
         let handoff = Arc::new(Handoff::default());
-        let mut active = load_chain(&path, &stream(), &|_| {}).unwrap();
+        let loaded = load_chain(&path, &stream(), &|_| {}).unwrap();
+        let mut active = loaded.chain;
         let errors = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = errors.clone();
         let _w = Watcher::start(
             path.clone(),
             stream(),
+            loaded.live,
             handoff.clone(),
             Box::new(move |e| sink.lock().unwrap().push(e.into())),
         )

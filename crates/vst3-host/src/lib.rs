@@ -16,9 +16,9 @@ mod module;
 mod plugin;
 mod policy;
 
-pub use editor::edit;
+pub use editor::{edit, edit_live};
 pub use module::{PluginClass, classes, installed, plugin_folder, resolve};
-pub use plugin::{Plugin, State, take_errors};
+pub use plugin::{Plugin, Remote, State, take_errors};
 pub use policy::{APPROVED_KEY, Policy, approval_name, is_approved};
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ A microphone's chain can include 64-bit VST3 plugins:
 fxtool plugin list                            # installed plugins, and which are approved
 fxtool plugin allow rnnoise                   # let the filter load it (administrator, once)
 fxtool plugin add 1 rnnoise                   # after mic 1's other effects
-fxtool plugin edit 1 rnnoise                  # its own window; closing it saves
+fxtool plugin edit 1 rnnoise                  # its own window; changes are heard as you make them
 fxtool plugin remove 1 rnnoise
 fxtool render in.wav out.wav --plugin rnnoise # hear it, without the filter
 ```
@@ -63,8 +63,9 @@ The filter runs inside Windows' audio service, so it loads a plugin only if:
 
 A plugin it leaves out is named in `fxtool log`; the other effects still run.
 A plugin starts with its default settings, which for some does nothing (a
-compressor or denoiser at zero): set it up with `fxtool plugin edit`. You hear
-the change when the editor closes. Plugins that need a licence check online or
+compressor or denoiser at zero): set it up with `fxtool plugin edit`. While the
+editor is open, each change is saved and reaches the running plugin within half
+a second; there is no cancel. Plugins that need a licence check online or
 files in your user folder may not work in the service.
 
 ## Command line

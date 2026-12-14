@@ -1,7 +1,7 @@
 //! One plugin instance, run as an effect.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -42,6 +42,38 @@ impl State {
         let text = |b: &Option<Vec<u8>>| b.as_ref().map(|b| STANDARD.encode(b));
         config.state = text(&self.component);
         config.controller_state = text(&self.controller);
+    }
+}
+
+/// A running plugin's processor, for giving it new settings from another
+/// thread while it processes, as VST3 lets a host do. Empty once the plugin
+/// is closed.
+#[derive(Clone, Default)]
+pub struct Remote(Arc<Mutex<Option<ComPtr<IComponent>>>>);
+
+// SAFETY: the one call made through it, `setState`, is the host's UI thread's
+// to make whatever the audio thread is doing; the lock keeps it from racing
+// the plugin's closing.
+unsafe impl Send for Remote {}
+
+impl Remote {
+    fn component(&self) -> std::sync::MutexGuard<'_, Option<ComPtr<IComponent>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Gives the plugin the settings `config` holds. `false` if it is closed,
+    /// there are none, or it refused them.
+    pub fn set_state(&self, config: &Vst3Config) -> bool {
+        let Ok(Some(data)) = State::from_config(config).map(|s| s.component) else {
+            return false;
+        };
+        let stream = Stream::with(data);
+        let Some(ptr) = stream.to_com_ptr::<IBStream>() else {
+            return false;
+        };
+        self.component()
+            .as_ref()
+            .is_some_and(|c| unsafe { c.setState(ptr.as_ptr()) } == kResultOk)
     }
 }
 
@@ -112,6 +144,7 @@ pub struct Plugin {
     position: i64,
     active: bool,
     latency: usize,
+    remote: Remote,
     /// Set while the plugin is new enough that a crash is blamed on it.
     pub(crate) guard: Option<Guard>,
 }
@@ -155,8 +188,10 @@ impl Plugin {
             position: 0,
             active: false,
             latency: 0,
+            remote: Remote::default(),
             guard: None,
         };
+        *plugin.remote.component() = Some(plugin.component.clone());
         let sample32 = SymbolicSampleSizes_::kSample32;
         if unsafe { plugin.processor.canProcessSampleSize(sample32) } != kResultOk {
             return Err("it cannot process 32-bit float audio".into());
@@ -169,6 +204,11 @@ impl Plugin {
             }
         }
         Ok(plugin)
+    }
+
+    /// A handle for changing its settings while it runs.
+    pub fn remote(&self) -> Remote {
+        self.remote.clone()
     }
 
     pub(crate) fn component(&self) -> &ComPtr<IComponent> {
@@ -377,6 +417,8 @@ impl Effect for Plugin {
 
 impl Drop for Plugin {
     fn drop(&mut self) {
+        // No handle reaches it past here.
+        self.remote.component().take();
         self.stop();
         unsafe { self.component.terminate() };
     }
