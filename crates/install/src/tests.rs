@@ -74,7 +74,7 @@ fn installs_on_a_free_mic_and_uninstalls_cleanly() {
         Some(Value::sz(&paths.dll.display().to_string()))
     );
     let apo = format!(r"{APO_KEY}\{CLSID_TEXT}");
-    assert_eq!(reg.value(&apo, "Flags").unwrap(), Some(Value::dword(15)));
+    assert_eq!(reg.value(&apo, "Flags").unwrap(), Some(Value::dword(FLAGS)));
     assert_eq!(
         reg.value(&fx_key(WAVE), STREAM_MODES).unwrap(),
         Some(Value::multi_sz(&[DEFAULT_MODE]))

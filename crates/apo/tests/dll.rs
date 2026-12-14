@@ -251,7 +251,7 @@ fn runs_effects_from_the_config_like_the_audio_engine() {
         APOERR_ALREADY_INITIALIZED
     );
 
-    // Formats: float only, same on both sides.
+    // Formats: float only, same rate on both sides.
     let float = MediaType::create(FLOAT, 32, CHANNELS);
     let pcm = MediaType::create(PCM, 16, CHANNELS);
     let mono = MediaType::create(FLOAT, 32, 1);
@@ -263,7 +263,8 @@ fn runs_effects_from_the_config_like_the_audio_engine() {
             .code(),
         APOERR_FORMAT_NOT_SUPPORTED
     );
-    assert!(unsafe { apo.IsOutputFormatSupported(&float, &mono) }.is_err());
+    // Other channels out are fine: a stereo app on a mono mic.
+    assert!(unsafe { apo.IsOutputFormatSupported(&float, &mono) }.is_ok());
 
     // Lock for processing.
     let mut block = Block {
@@ -317,7 +318,54 @@ fn runs_effects_from_the_config_like_the_audio_engine() {
             .code(),
         APOERR_ALREADY_UNLOCKED
     );
+    // A stereo app on a mono mic: mono in, stereo out, effects included.
+    let mut mono_in = vec![0.25f32; FRAMES];
+    let mut stereo_out = vec![0.0f32; FRAMES * 2];
+    let stereo = MediaType::create(FLOAT, 32, 2);
+    let din2 = APO_CONNECTION_DESCRIPTOR {
+        Type: APO_CONNECTION_BUFFER_TYPE_EXTERNAL,
+        pBuffer: mono_in.as_ptr() as usize,
+        u32MaxFrameCount: FRAMES as u32,
+        pFormat: ManuallyDrop::new(Some(mono.clone())),
+        u32Signature: 0,
+    };
+    let dout2 = APO_CONNECTION_DESCRIPTOR {
+        Type: APO_CONNECTION_BUFFER_TYPE_EXTERNAL,
+        pBuffer: stereo_out.as_ptr() as usize,
+        u32MaxFrameCount: FRAMES as u32,
+        pFormat: ManuallyDrop::new(Some(stereo.clone())),
+        u32Signature: 0,
+    };
+    let (pin2, pout2): (
+        *const APO_CONNECTION_DESCRIPTOR,
+        *const APO_CONNECTION_DESCRIPTOR,
+    ) = (&din2, &dout2);
+    unsafe { config_iface.LockForProcess(&[pin2], &[pout2]) }.unwrap();
+    let input = APO_CONNECTION_PROPERTY {
+        pBuffer: mono_in.as_mut_ptr() as usize,
+        u32ValidFrameCount: FRAMES as u32,
+        u32BufferFlags: BUFFER_VALID,
+        u32Signature: 0,
+    };
+    let mut output = APO_CONNECTION_PROPERTY {
+        pBuffer: stereo_out.as_mut_ptr() as usize,
+        ..Default::default()
+    };
+    let pi: *const APO_CONNECTION_PROPERTY = &input;
+    let mut po: *mut APO_CONNECTION_PROPERTY = &mut output;
+    unsafe { rt.APOProcess(1, &pi, 1, &mut po) };
+    assert_eq!(output.u32ValidFrameCount, FRAMES as u32);
+    assert!(
+        stereo_out.iter().all(|s| (s - 0.125).abs() < 1e-3),
+        "-6 dB on both channels: {:?}",
+        &stereo_out[..4]
+    );
+    assert_eq!(mono_in[0], 0.25, "the input is left alone");
+    unsafe { config_iface.UnlockForProcess() }.unwrap();
+
     // SAFETY: drop the descriptors' and init's references.
+    drop(ManuallyDrop::into_inner(din2.pFormat));
+    drop(ManuallyDrop::into_inner(dout2.pFormat));
     drop(ManuallyDrop::into_inner(din.pFormat));
     drop(ManuallyDrop::into_inner(dout.pFormat));
     drop(ManuallyDrop::into_inner(init.pAPOEndpointProperties));

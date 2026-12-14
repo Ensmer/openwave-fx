@@ -66,8 +66,9 @@ fn describe(t: &IAudioMediaType) -> String {
     )
 }
 
-/// Input and output are the same buffer and format: the filter changes
-/// samples, not the format.
+/// Float at the same rate on both sides. The channels may differ: an app
+/// recording in stereo from a mono mic asks the filter for stereo out, and
+/// Windows leaves the filter out of that app's sound if it says no.
 fn check_format(
     opposite: Ref<IAudioMediaType>,
     requested: Ref<IAudioMediaType>,
@@ -75,13 +76,95 @@ fn check_format(
     let requested = requested.ok()?;
     let f = float_format(requested)
         .inspect_err(|_| log(&format!("format refused: {}", describe(requested))))?;
-    if let Some(o) = opposite.as_ref() {
-        let o = float_format(o)?;
-        if o.dwSamplesPerFrame != f.dwSamplesPerFrame || o.fFramesPerSecond != f.fFramesPerSecond {
+    if let Some(opp) = opposite.as_ref() {
+        let o = float_format(opp)
+            .inspect_err(|_| log(&format!("format refused: other side is {}", describe(opp))))?;
+        if o.fFramesPerSecond != f.fFramesPerSecond {
+            log(&format!(
+                "format refused: {} against {} on the other side",
+                describe(requested),
+                describe(opp)
+            ));
             return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
         }
     }
     Ok(requested.clone())
+}
+
+/// Copies `src` (`in_ch` channels) to `dst` (`out_ch` channels): mono goes
+/// to every channel, several channels to mono are averaged, otherwise the
+/// shared channels are copied and the rest silenced.
+fn remix(src: &[f32], in_ch: usize, dst: &mut [f32], out_ch: usize) {
+    if in_ch == 0 || out_ch == 0 {
+        return;
+    }
+    for (i, o) in src.chunks_exact(in_ch).zip(dst.chunks_exact_mut(out_ch)) {
+        if in_ch == 1 {
+            o.fill(i[0]);
+        } else if out_ch == 1 {
+            o[0] = i.iter().sum::<f32>() / in_ch as f32;
+        } else {
+            let k = in_ch.min(out_ch);
+            o[..k].copy_from_slice(&i[..k]);
+            o[k..].fill(0.0);
+        }
+    }
+}
+
+/// The input as the output, effects or not: a copy, or a remix when the
+/// channels differ.
+fn pass(
+    input: &APO_CONNECTION_PROPERTY,
+    output: &APO_CONNECTION_PROPERTY,
+    frames: usize,
+    in_ch: usize,
+    out_ch: usize,
+) {
+    if in_ch == out_ch {
+        copy(input, output, frames * in_ch);
+    } else if input.pBuffer != 0 && output.pBuffer != 0 && input.pBuffer != output.pBuffer {
+        let (src, dst) = unsafe {
+            (
+                std::slice::from_raw_parts(input.pBuffer as *const f32, frames * in_ch),
+                std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, frames * out_ch),
+            )
+        };
+        remix(src, in_ch, dst, out_ch);
+    }
+}
+
+/// A processing mode's name, for the log.
+fn mode_name(mode: &GUID) -> String {
+    const NAMES: [(GUID, &str); 6] = [
+        (
+            GUID::from_u128(0xc18e2f7e_933d_4965_b7d1_1eef228d2af3),
+            "default",
+        ),
+        (
+            GUID::from_u128(0x9e90ea20_b493_4fd1_a1a8_7e1361a956cf),
+            "raw",
+        ),
+        (
+            GUID::from_u128(0x98951333_b9cd_48b1_a0a3_ff40682d73f7),
+            "communications",
+        ),
+        (
+            GUID::from_u128(0xfc1cfc9b_b9d9_4cfa_b5ca_67b8f1c2a6a1),
+            "speech",
+        ),
+        (
+            GUID::from_u128(0x4780004e_7133_41d8_8c74_660dadd2c0ee),
+            "media",
+        ),
+        (
+            GUID::from_u128(0xb26feb0d_ec94_477c_9494_d1ab8e753f6e),
+            "movie",
+        ),
+    ];
+    NAMES
+        .iter()
+        .find(|(g, _)| g == mode)
+        .map_or_else(|| format!("{mode:?}"), |(_, n)| n.to_string())
 }
 
 /// The endpoint GUID from its property store, e.g.
@@ -111,6 +194,9 @@ struct Setup {
 struct Rt {
     active: Option<Chain>,
     channels: usize,
+    /// Where the effects run when the output has other channels than the
+    /// input: sized at lock time, so the audio thread never allocates.
+    scratch: Vec<f32>,
     stats: Stats,
 }
 
@@ -154,8 +240,10 @@ impl Stats {
 pub struct Apo {
     setup: Mutex<Setup>,
     rt: Mutex<Rt>,
-    /// The stream's channels, for the audio thread when `rt` is busy.
+    /// The stream's input and output channels, for the audio thread when
+    /// `rt` is busy.
     channels: AtomicUsize,
+    out_channels: AtomicUsize,
     /// Whether this stream's first block was reported.
     reported: AtomicBool,
     handoff: Arc<Handoff>,
@@ -217,6 +305,7 @@ impl IAudioProcessingObject_Impl for Apo_Impl {
             return Err(APOERR_ALREADY_INITIALIZED.into());
         }
         let size = cbdatasize as usize;
+        let mut mode = String::new();
         if size > 0 {
             if pbydata.is_null() || size < size_of::<APOInitBaseStruct>() {
                 return Err(E_INVALIDARG.into());
@@ -230,15 +319,25 @@ impl IAudioProcessingObject_Impl for Apo_Impl {
             }
             // All three versions start with the base and the endpoint's
             // property store; the later two say if this is only a look.
-            let discovery = if size == size_of::<APOInitSystemEffects2>() {
+            let (discovery, m) = if size == size_of::<APOInitSystemEffects2>() {
                 let init = unsafe { &*(pbydata as *const APOInitSystemEffects2) };
-                init.InitializeForDiscoveryOnly.as_bool()
+                (
+                    init.InitializeForDiscoveryOnly.as_bool(),
+                    Some(init.AudioProcessingMode),
+                )
             } else if size == size_of::<APOInitSystemEffects3>() {
                 let init = unsafe { &*(pbydata as *const APOInitSystemEffects3) };
-                init.InitializeForDiscoveryOnly.as_bool()
+                (
+                    init.InitializeForDiscoveryOnly.as_bool(),
+                    Some(init.AudioProcessingMode),
+                )
             } else {
-                false
+                (false, None)
             };
+            if let Some(m) = m {
+                let look = if discovery { ", discovery only" } else { "" };
+                mode = format!(", {} mode{look}", mode_name(&m));
+            }
             if size >= size_of::<APOInitSystemEffects>() && !discovery {
                 let init = unsafe { &*(pbydata as *const APOInitSystemEffects) };
                 if let Some(props) = Option::as_ref(&init.pAPOEndpointProperties) {
@@ -256,7 +355,7 @@ impl IAudioProcessingObject_Impl for Apo_Impl {
             }
         }
         log(&format!(
-            "initialized ({size} bytes): endpoint {}, config {}",
+            "initialized ({size} bytes{mode}): endpoint {}, config {}",
             setup.endpoint.as_deref().unwrap_or("unknown"),
             setup
                 .config
@@ -327,9 +426,7 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
             };
             let f = float_format(fin)?;
             let o = float_format(fout)?;
-            if o.dwSamplesPerFrame != f.dwSamplesPerFrame
-                || o.fFramesPerSecond != f.fFramesPerSecond
-            {
+            if o.fFramesPerSecond != f.fFramesPerSecond {
                 return Err(APOERR_INVALID_CONNECTION_FORMAT.into());
             }
 
@@ -338,11 +435,22 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
                 sample_rate: f.fFramesPerSecond,
                 channels: f.dwSamplesPerFrame as usize,
             };
+            let out_channels = o.dwSamplesPerFrame as usize;
+            let scratch = if out_channels == stream.channels {
+                Vec::new()
+            } else {
+                vec![0.0; input.u32MaxFrameCount as usize * stream.channels]
+            };
             let chain = self.build(&setup, &stream);
             log(&format!(
-                "stream {} Hz, {} ch, endpoint {}: {}",
+                "stream {} Hz, {} ch{}, endpoint {}: {}",
                 stream.sample_rate,
                 stream.channels,
+                if out_channels == stream.channels {
+                    String::new()
+                } else {
+                    format!(" (out {out_channels} ch)")
+                },
                 if stream.endpoint.is_empty() {
                     "unknown"
                 } else {
@@ -357,7 +465,9 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
                 let mut rt = self.rt();
                 rt.active = chain;
                 rt.channels = stream.channels;
+                rt.scratch = scratch;
                 self.channels.store(stream.channels, Ordering::Relaxed);
+                self.out_channels.store(out_channels, Ordering::Relaxed);
                 self.reported.store(false, Ordering::Relaxed);
             }
             if let Some(path) = setup.config.clone() {
@@ -381,14 +491,15 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
             return Err(APOERR_ALREADY_UNLOCKED.into());
         }
         setup.watcher = None;
-        self.handoff.offer(None);
-        self.handoff.collect();
+        self.handoff.clear();
         let mut rt = self.rt();
         log(&format!("stream ended: {}", rt.stats.report()));
         rt.stats = Stats::default();
         rt.active = None;
         rt.channels = 0;
+        rt.scratch = Vec::new();
         self.channels.store(0, Ordering::Relaxed);
+        self.out_channels.store(0, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -419,13 +530,17 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
 
         // Never wait on the audio thread: if setup holds the state, the
         // block passes through unchanged.
-        let channels = self.channels.load(Ordering::Relaxed);
-        let samples = frames as usize * channels;
-        let Ok(mut rt) = self.rt.try_lock() else {
-            copy(input, output, samples);
+        let (in_ch, out_ch) = (
+            self.channels.load(Ordering::Relaxed),
+            self.out_channels.load(Ordering::Relaxed),
+        );
+        let n = frames as usize;
+        let samples = n * in_ch;
+        let Ok(mut guard) = self.rt.try_lock() else {
+            pass(input, output, n, in_ch, out_ch);
             return;
         };
-        copy(input, output, samples);
+        let rt = &mut *guard;
         self.handoff.take(&mut rt.active);
         rt.stats.blocks += 1;
         if !self.reported.swap(true, Ordering::Relaxed) {
@@ -445,13 +560,34 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
                 }
             ));
         }
-        let Some(chain) = rt.active.as_mut() else {
+        let Rt {
+            active,
+            scratch,
+            stats,
+            ..
+        } = rt;
+        let (Some(chain), true) = (
+            active.as_mut(),
+            samples > 0 && input.pBuffer != 0 && output.pBuffer != 0,
+        ) else {
+            pass(input, output, n, in_ch, out_ch);
             return;
         };
-        if samples == 0 || output.pBuffer == 0 {
+        // The effects run at the input's channels: in the output buffer, or
+        // in `scratch` before the remix to the output's.
+        let buffer: &mut [f32] = if in_ch == out_ch {
+            copy(input, output, samples);
+            unsafe { std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, samples) }
+        } else if let Some(work) = scratch.get_mut(..samples) {
+            work.copy_from_slice(unsafe {
+                std::slice::from_raw_parts(input.pBuffer as *const f32, samples)
+            });
+            work
+        } else {
+            // More frames than the engine promised: no room to run effects.
+            pass(input, output, n, in_ch, out_ch);
             return;
-        }
-        let buffer = unsafe { std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, samples) };
+        };
         if input.u32BufferFlags == BUFFER_SILENT {
             // Silence still runs through, so gates and envelopes follow it.
             buffer.fill(0.0);
@@ -463,12 +599,17 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
         if catch_unwind(AssertUnwindSafe(|| chain.process(buffer))).is_err() {
             // A bug in an effect must not take down Windows audio: stop
             // running effects on this stream. (The block may be part-done.)
-            rt.active = None;
+            *active = None;
             log("an effect failed; effects are off for this stream");
+        }
+        if in_ch != out_ch {
+            let out =
+                unsafe { std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, n * out_ch) };
+            remix(buffer, in_ch, out, out_ch);
         }
         if sound {
             let after = energy(buffer);
-            let stats = &mut rt.stats;
+
             stats.sound += 1;
             stats.samples += samples as u64;
             stats.before += before;
@@ -554,6 +695,19 @@ mod tests {
     use windows::core::Interface;
 
     #[test]
+    fn remix_spreads_mono_and_averages_to_mono() {
+        let mut stereo = [9.0; 4];
+        remix(&[0.5, -0.25], 1, &mut stereo, 2);
+        assert_eq!(stereo, [0.5, 0.5, -0.25, -0.25]);
+        let mut mono = [9.0; 2];
+        remix(&[0.5, 0.25, -1.0, 0.0], 2, &mut mono, 1);
+        assert_eq!(mono, [0.375, -0.5]);
+        let mut three = [9.0; 3];
+        remix(&[0.1, 0.2], 2, &mut three, 3);
+        assert_eq!(three, [0.1, 0.2, 0.0]);
+    }
+
+    #[test]
     fn registry_text_matches_the_com_values() {
         assert_eq!(crate::CLSID_TEXT, format!("{{{:?}}}", CLSID));
         assert_eq!(
@@ -562,10 +716,7 @@ mod tests {
         );
         assert_eq!(
             crate::FLAGS as i32,
-            APO_FLAG_INPLACE.0
-                | APO_FLAG_SAMPLESPERFRAME_MUST_MATCH.0
-                | APO_FLAG_FRAMESPERSECOND_MUST_MATCH.0
-                | APO_FLAG_BITSPERSAMPLE_MUST_MATCH.0
+            APO_FLAG_FRAMESPERSECOND_MUST_MATCH.0 | APO_FLAG_BITSPERSAMPLE_MUST_MATCH.0
         );
     }
 }

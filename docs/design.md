@@ -40,10 +40,14 @@ app   ----------------------------------------------+  live parameter changes
   `IAudioSystemEffects2`. `Initialize` gets the microphone's endpoint GUID
   from its property store; `LockForProcess` builds its chain for the
   negotiated format (float only, as the audio engine uses; usually 48 kHz);
-  `APOProcess` runs it in place on each block. A microphone with no entry
-  passes through. A panic in an effect stops effects on that stream instead
-  of taking down `audiodg.exe`. Messages go to the debugger output
-  (DebugView).
+  `APOProcess` runs it on each block. The output may have other channels
+  than the input: an app recording in stereo from a mono mic makes Windows
+  ask the filter for stereo out, and a filter that refuses is left out of
+  that app's sound. The effects run at the input's channels, then mono is
+  copied to each output channel. A microphone with no entry passes through.
+  A panic in an effect stops effects on that stream instead of taking down
+  `audiodg.exe`. Messages go to `openwave-fx.log` next to the config
+  (`fxtool log`).
 - **install**: copies the DLL to `%ProgramFiles%\openwave-fx`, registers its
   COM class and its audio-engine entry
   (`HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects`), and makes it

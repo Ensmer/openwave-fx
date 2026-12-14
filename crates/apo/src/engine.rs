@@ -83,6 +83,14 @@ impl Handoff {
         }
     }
 
+    /// Empties the slot, when no stream runs: nothing is left pending for
+    /// the next stream to pick up.
+    pub fn clear(&self) {
+        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+        slot.chain = None;
+        slot.fresh = false;
+    }
+
     /// On the audio thread: swaps in an offered chain, if there is one and
     /// the lock is free. Real-time safe.
     pub fn take(&self, active: &mut Option<Chain>) -> bool {

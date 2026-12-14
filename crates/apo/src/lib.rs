@@ -25,9 +25,11 @@ pub const CLSID: windows::core::GUID =
 /// [`CLSID`] as the registry writes it.
 pub const CLSID_TEXT: &str = "{D1B1F1E8-C927-4A84-B545-7C7429BE409B}";
 
-/// `APO_FLAG_INPLACE` and the three "must match" flags: the filter changes
-/// samples in place, never the format.
-pub const FLAGS: u32 = 1 | 2 | 4 | 8;
+/// `APO_FLAG_FRAMESPERSECOND_MUST_MATCH` and `APO_FLAG_BITSPERSAMPLE_MUST_MATCH`:
+/// the filter keeps the rate and float samples, but may hand out other
+/// channels than it takes (a stereo app on a mono mic), so it does not work
+/// in place.
+pub const FLAGS: u32 = 4 | 8;
 /// The interface the audio engine is told the filter has.
 pub const INTERFACE_TEXT: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
 
