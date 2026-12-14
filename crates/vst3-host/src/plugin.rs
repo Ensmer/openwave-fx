@@ -1,7 +1,8 @@
 //! One plugin instance, run as an effect.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,6 +12,7 @@ use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper};
 
 use crate::com::{Changes, Stream, host};
+use crate::crash::{self, Fault, guarded};
 use crate::module::{self, Module};
 use crate::policy::Guard;
 
@@ -45,11 +47,48 @@ impl State {
     }
 }
 
+/// Why a plugin could not be loaded.
+pub(crate) enum LoadError {
+    Crashed(String),
+    Other(String),
+}
+
+impl From<String> for LoadError {
+    fn from(e: String) -> Self {
+        LoadError::Other(e)
+    }
+}
+
+impl From<LoadError> for String {
+    fn from(e: LoadError) -> Self {
+        match e {
+            LoadError::Crashed(e) | LoadError::Other(e) => e,
+        }
+    }
+}
+
+impl From<Fault> for LoadError {
+    fn from(_: Fault) -> Self {
+        LoadError::Crashed("it crashed while loading".into())
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    component: Mutex<Option<ComPtr<IComponent>>>,
+    /// The plugin faulted: it must not be called again.
+    faulted: AtomicBool,
+    /// The fault was counted and reported.
+    settled: AtomicBool,
+    /// The DLL, and where to note that it is off.
+    blame: OnceLock<(PathBuf, Option<PathBuf>)>,
+}
+
 /// A running plugin's processor, for giving it new settings from another
-/// thread while it processes, as VST3 lets a host do. Empty once the plugin
-/// is closed.
+/// thread while it processes, as VST3 lets a host do, and for hearing that it
+/// crashed. Empty once the plugin is closed.
 #[derive(Clone, Default)]
-pub struct Remote(Arc<Mutex<Option<ComPtr<IComponent>>>>);
+pub struct Remote(Arc<Shared>);
 
 // SAFETY: the one call made through it, `setState`, is the host's UI thread's
 // to make whatever the audio thread is doing; the lock keeps it from racing
@@ -58,7 +97,35 @@ unsafe impl Send for Remote {}
 
 impl Remote {
     fn component(&self) -> std::sync::MutexGuard<'_, Option<ComPtr<IComponent>>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.0.component.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn faulted(&self) -> bool {
+        self.0.faulted.load(Ordering::Acquire)
+    }
+
+    /// Real-time safe.
+    fn fault(&self) {
+        self.0.faulted.store(true, Ordering::Release);
+    }
+
+    /// If the plugin has crashed since the last call, what to tell of it: it
+    /// no longer processes, and a second crash soon after turns it off. Not
+    /// for the audio thread.
+    pub fn crashed(&self) -> Option<String> {
+        if !self.faulted() || self.0.settled.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let (name, marker) = match self.0.blame.get() {
+            Some((dll, marker)) => (dll.display().to_string(), marker.as_deref()),
+            None => ("a plugin".to_string(), None),
+        };
+        Some(match marker {
+            Some(m) if crash::count(m) => format!(
+                "{name}: it crashed again, so it is off; `fxtool plugin allow` tries it again"
+            ),
+            _ => format!("{name}: it crashed"),
+        })
     }
 
     /// Gives the plugin the settings `config` holds. `false` if it is closed,
@@ -71,9 +138,17 @@ impl Remote {
         let Some(ptr) = stream.to_com_ptr::<IBStream>() else {
             return false;
         };
-        self.component()
-            .as_ref()
-            .is_some_and(|c| unsafe { c.setState(ptr.as_ptr()) } == kResultOk)
+        let component = self.component();
+        let Some(c) = component.as_ref().filter(|_| !self.faulted()) else {
+            return false;
+        };
+        match guarded(|| unsafe { c.setState(ptr.as_ptr()) }) {
+            Ok(result) => result == kResultOk,
+            Err(Fault) => {
+                self.fault();
+                false
+            }
+        }
     }
 }
 
@@ -159,10 +234,32 @@ impl Plugin {
     pub fn load(config: &Vst3Config) -> Result<Self, String> {
         let dll = module::resolve(Path::new(&config.path))?;
         let state = State::from_config(config)?;
-        let module = module::load(&dll)?;
+        Self::load_dll(&dll, config.class.as_deref(), &state).map_err(String::from)
+    }
+
+    pub(crate) fn load_dll(
+        dll: &Path,
+        class: Option<&str>,
+        state: &State,
+    ) -> Result<Self, LoadError> {
+        let module = module::load(dll)?;
         let module = module.lock().unwrap_or_else(|p| p.into_inner());
-        let cid = module.class(&dll, config.class.as_deref())?;
-        Self::create(&module, &cid, &state).map_err(|e| format!("{}: {e}", dll.display()))
+        let name = |e: LoadError| {
+            let text = |e: String| format!("{}: {e}", dll.display());
+            match e {
+                LoadError::Crashed(e) => LoadError::Crashed(text(e)),
+                LoadError::Other(e) => LoadError::Other(text(e)),
+            }
+        };
+        // The lock is held outside the guard, so a fault cannot keep it.
+        let plugin = guarded(|| {
+            let cid = module.class(dll, class)?;
+            Self::create(&module, &cid, state).map_err(LoadError::Other)
+        })
+        .map_err(|f| name(f.into()))?
+        .map_err(name)?;
+        let _ = plugin.remote.0.blame.set((dll.to_path_buf(), None));
+        Ok(plugin)
     }
 
     pub(crate) fn create(module: &Module, cid: &TUID, state: &State) -> Result<Self, String> {
@@ -215,12 +312,27 @@ impl Plugin {
         &self.component
     }
 
+    /// Where to note that it is off, if it keeps crashing.
+    pub(crate) fn blame(&mut self, dll: &Path, marker: PathBuf) {
+        // Replaces what `load_dll` set.
+        let shared = Arc::get_mut(&mut self.remote.0).expect("no handle given out yet");
+        shared.blame = OnceLock::from((dll.to_path_buf(), Some(marker)));
+    }
+
     /// The processor's settings, as the config saves them.
     pub fn component_state(&self) -> Option<Vec<u8>> {
+        if self.remote.faulted() {
+            return None;
+        }
         let stream = ComWrapper::new(Stream::default());
         let ptr = stream.to_com_ptr::<IBStream>()?;
-        (unsafe { self.component.getState(ptr.as_ptr()) } == kResultOk)
-            .then(|| stream.data.borrow().clone())
+        match guarded(|| unsafe { self.component.getState(ptr.as_ptr()) }) {
+            Ok(result) => (result == kResultOk).then(|| stream.data.borrow().clone()),
+            Err(Fault) => {
+                self.remote.fault();
+                None
+            }
+        }
     }
 
     fn stop(&mut self) {
@@ -357,8 +469,13 @@ impl Plugin {
             processContext: &mut context,
         };
         self.position += n as i64;
-        if unsafe { self.processor.process(&mut data) } != kResultOk {
-            return; // the block stays dry
+        match guarded(|| unsafe { self.processor.process(&mut data) }) {
+            Ok(result) if result == kResultOk => {}
+            Ok(_) => return, // the block stays dry
+            Err(Fault) => {
+                self.remote.fault();
+                return;
+            }
         }
         let out_ch = self.outputs.channels[0];
         let out = &self.outputs.samples[0];
@@ -378,7 +495,7 @@ impl Plugin {
     /// Delivers parameter changes to the processor with a moment of silence,
     /// as the editor does with no audio running.
     pub(crate) fn apply(&mut self, edits: &[(u32, f64)]) {
-        if !self.active || edits.is_empty() {
+        if !self.active || self.remote.faulted() || edits.is_empty() {
             return;
         }
         let changes = Changes::input(edits);
@@ -391,19 +508,33 @@ impl Effect for Plugin {
     /// A plugin that cannot run in this format passes audio through; the
     /// reason is in [`take_errors`].
     fn prepare(&mut self, sample_rate: f32, channels: usize) {
-        if let Err(e) = self.start(sample_rate, channels.max(1)) {
-            self.stop();
-            errors().push(e);
+        if self.remote.faulted() {
+            return;
+        }
+        let started = guarded(|| {
+            let result = self.start(sample_rate, channels.max(1));
+            if result.is_err() {
+                self.stop();
+            }
+            result
+        });
+        match started {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => errors().push(e),
+            Err(Fault) => self.remote.fault(),
         }
     }
 
     fn process(&mut self, frames: &mut [f32]) {
-        if !self.active {
+        if !self.active || self.remote.faulted() {
             return;
         }
         let changes = self.no_changes.clone();
         for chunk in frames.chunks_mut(BLOCK * self.channels) {
             self.block(chunk, &changes);
+            if self.remote.faulted() {
+                return;
+            }
         }
         if let Some(guard) = &mut self.guard {
             guard.ran(frames.len() / self.channels, self.rate);
@@ -411,16 +542,39 @@ impl Effect for Plugin {
     }
 
     fn latency(&self) -> usize {
-        if self.active { self.latency } else { 0 }
+        if self.active && !self.remote.faulted() {
+            self.latency
+        } else {
+            0
+        }
     }
 }
 
 impl Drop for Plugin {
     fn drop(&mut self) {
         // No handle reaches it past here.
-        self.remote.component().take();
-        self.stop();
-        unsafe { self.component.terminate() };
+        let handle = self.remote.component().take();
+        if !self.remote.faulted() {
+            let closed = guarded(|| {
+                self.stop();
+                unsafe { self.component.terminate() };
+            });
+            if closed.is_err() {
+                self.remote.fault();
+            }
+        }
+        if self.remote.faulted() {
+            // Not yet heard of: with the other errors.
+            if let Some(e) = self.remote.crashed() {
+                errors().push(e);
+            }
+            // Destroying it would call into it: keep a reference for good.
+            let _ = guarded(|| {
+                std::mem::forget(self.component.clone());
+                std::mem::forget(self.processor.clone());
+            });
+            std::mem::forget(handle);
+        }
     }
 }
 

@@ -92,6 +92,26 @@ impl Live {
         true
     }
 
+    /// Whether a plugin has crashed since the last call: then the chain is to
+    /// be rebuilt, which starts it afresh, or leaves it out if it keeps
+    /// crashing. `log` is told.
+    pub fn crashed(&self, log: &dyn Fn(&str)) -> bool {
+        #[cfg(windows)]
+        {
+            let mut any = false;
+            for e in self.plugins.iter().flatten().filter_map(Remote::crashed) {
+                log(&format!("plugin crashed: {e}"));
+                any = true;
+            }
+            any
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = log;
+            false
+        }
+    }
+
     #[cfg(windows)]
     fn runs(&self, plugin: usize) -> bool {
         self.plugins.get(plugin).is_some_and(Option::is_some)
@@ -231,7 +251,8 @@ impl Handoff {
 /// (prefixed `config error: `).
 pub type Log = Box<dyn Fn(&str) + Send>;
 
-/// Rebuilds the chain whenever the config file changes, and offers it.
+/// Rebuilds the chain whenever the config file changes or a plugin crashes, and
+/// offers it.
 pub struct Watcher {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -262,20 +283,26 @@ impl Watcher {
                 while !flag.load(Ordering::Acquire) {
                     thread::park_timeout(POLL);
                     handoff.collect();
+                    let crashed = live.crashed(&*log);
                     let now = stamp(&path);
-                    if now == seen {
+                    if now == seen && !crashed {
                         continue;
                     }
                     seen = now;
                     // Only plugins' settings, or nothing of this mic's: no
                     // new chain.
-                    if effects_for(&path, &stream).is_ok_and(|e| live.update(&e)) {
+                    if !crashed && effects_for(&path, &stream).is_ok_and(|e| live.update(&e)) {
                         continue;
                     }
                     match load_chain(&path, &stream, &*log) {
                         Ok(loaded) => {
+                            let why = if crashed {
+                                "restarted"
+                            } else {
+                                "config changed"
+                            };
                             log(&format!(
-                                "config changed: {} effects",
+                                "{why}: {} effects",
                                 loaded.chain.as_ref().map_or(0, Chain::len)
                             ));
                             live = loaded.live;
@@ -425,6 +452,43 @@ mod tests {
         // So does a plugin that has been closed.
         loaded.chain = None;
         assert!(!loaded.live.update(&config(0.5)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_crashed_plugin_passes_dry_and_asks_for_a_new_chain() {
+        use openwave_fx_vst3_host::State;
+
+        let mut plugin = Vst3Config {
+            path: openwave_fx_test_plugin::dll().display().to_string(),
+            ..Default::default()
+        };
+        State {
+            component: Some(
+                openwave_fx_test_plugin::CRASH_PROCESSING
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            controller: None,
+        }
+        .write_to(&mut plugin);
+        let effects = vec![
+            EffectConfig::Vst3(plugin),
+            EffectConfig::Gain { gain: 6.0206 },
+        ];
+        let load = |c: &Vst3Config| Plugin::load(c);
+        let mut loaded = build(effects, &stream(), &|m| panic!("{m}"), load).unwrap();
+        let said = Mutex::new(Vec::new());
+        let log = |m: &str| said.lock().unwrap().push(m.to_string());
+        assert!(!loaded.live.crashed(&log));
+        assert!((run(&mut loaded.chain) - 0.5).abs() < 1e-3, "the rest runs");
+        assert!(loaded.live.crashed(&log));
+        assert!(!loaded.live.crashed(&log), "once");
+        let said = said.into_inner().unwrap();
+        assert!(
+            said.len() == 1 && said[0].starts_with("plugin crashed: "),
+            "{said:?}"
+        );
     }
 
     #[test]

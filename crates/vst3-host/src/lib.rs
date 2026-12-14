@@ -4,13 +4,14 @@
 //! - [`Plugin`] runs one plugin headless, from its saved state, as an
 //!   [`openwave_fx_dsp::Effect`].
 //! - [`Policy`] is what the audio filter loads through: only approved plugins
-//!   from the system VST3 folder, and not one that crashed last time.
+//!   from the system VST3 folder, and not one that keeps crashing.
 //! - [`edit`] opens a plugin's own editor window and returns the state to
 //!   save.
 
 #![cfg(windows)]
 
 mod com;
+mod crash;
 mod editor;
 mod module;
 mod plugin;

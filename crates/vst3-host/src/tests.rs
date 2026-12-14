@@ -208,3 +208,101 @@ fn a_plugin_that_crashed_stays_off_until_forgiven() {
     assert!(!Policy::crashed(&p.markers, &dll));
     assert!(p.load(&c).is_ok());
 }
+
+/// The test plugin's config, set to do `what`.
+fn set_to(dir: &Path, what: f64) -> Vst3Config {
+    let mut c = config(dir);
+    State {
+        component: Some(what.to_le_bytes().to_vec()),
+        controller: None,
+    }
+    .write_to(&mut c);
+    c
+}
+
+#[test]
+fn a_crash_is_caught_and_the_second_turns_the_plugin_off() {
+    let dir = folder();
+    let p = policy(&dir);
+    let c = set_to(&dir, openwave_fx_test_plugin::CRASH_PROCESSING);
+    let dll = Path::new(&c.path).join(r"Contents\x86_64-win\Test.vst3");
+    for again in [false, true] {
+        let mut plugin = p.load(&c).unwrap();
+        plugin.prepare(RATE, 1);
+        let remote = plugin.remote();
+        assert_eq!(remote.crashed(), None);
+        assert!(all_near(&run(&mut plugin, 1, 480), 0.25), "passes dry");
+        assert!(
+            all_near(&run(&mut plugin, 1, 480), 0.25),
+            "not called again"
+        );
+        assert_eq!(plugin.latency(), 0);
+        let said = remote.crashed().unwrap();
+        assert_eq!(said.contains("so it is off"), again, "{said}");
+        assert_eq!(remote.crashed(), None, "told once");
+        assert_eq!(Policy::crashed(&p.markers, &dll), again);
+        drop(plugin);
+    }
+    assert!(p.load(&c).err().unwrap().contains("crashed"));
+    Policy::forgive(&p.markers, &dll).unwrap();
+    assert!(p.load(&c).is_ok());
+}
+
+#[test]
+fn a_crash_taking_new_settings_is_caught() {
+    let dir = folder();
+    let mut plugin = Plugin::load(&config(&dir)).unwrap();
+    plugin.prepare(RATE, 1);
+    let remote = plugin.remote();
+    assert!(!remote.set_state(&set_to(&dir, openwave_fx_test_plugin::CRASH_SET_STATE)));
+    assert!(remote.crashed().is_some());
+    assert!(all_near(&run(&mut plugin, 1, 8), 0.25), "passes dry");
+}
+
+#[test]
+fn a_plugin_that_crashes_loading_is_off_at_once() {
+    let dir = folder();
+    let p = policy(&dir);
+    let c = set_to(&dir, openwave_fx_test_plugin::CRASH_SET_STATE);
+    assert!(p.load(&c).err().unwrap().contains("crashed while loading"));
+    let dll = Path::new(&c.path).join(r"Contents\x86_64-win\Test.vst3");
+    assert!(Policy::crashed(&p.markers, &dll));
+}
+
+/// Run by the test below, in a process of its own to lose.
+#[test]
+fn doomed_process() {
+    let Some(dir) = std::env::var_os("OPENWAVE_FX_DOOMED") else {
+        return;
+    };
+    // No error dialog for this one.
+    unsafe {
+        windows::Win32::System::Diagnostics::Debug::SetErrorMode(
+            windows::Win32::System::Diagnostics::Debug::SEM_NOGPFAULTERRORBOX,
+        )
+    };
+    let dir = PathBuf::from(dir);
+    let c = set_to(&dir, openwave_fx_test_plugin::CRASH_THREAD);
+    let mut plugin = policy(&dir).load(&c).unwrap();
+    plugin.prepare(RATE, 1);
+    run(&mut plugin, 1, 8);
+}
+
+#[test]
+fn a_crash_nothing_catches_turns_the_plugin_off_on_the_way_down() {
+    let dir = folder();
+    let c = config(&dir);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::doomed_process"])
+        .env("OPENWAVE_FX_DOOMED", &dir)
+        .output()
+        .unwrap()
+        .status;
+    assert!(!status.success(), "it should have died");
+    let dll = Path::new(&c.path).join(r"Contents\x86_64-win\Test.vst3");
+    assert!(
+        Policy::crashed(&dir.join("markers"), &dll),
+        "{:?}",
+        markers(&dir)
+    );
+}

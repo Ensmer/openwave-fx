@@ -333,6 +333,13 @@ fn render(input: &PathBuf, output: &PathBuf, key: Option<&str>, plugins: &[Strin
     for chunk in w.samples.chunks_mut(block) {
         chain.process(chunk);
     }
+    // Dropping the chain tells of a plugin that crashed on the way.
+    let (effects, delay) = (chain.len(), chain.latency());
+    drop(chain);
+    #[cfg(windows)]
+    if let Some(e) = openwave_fx_vst3_host::take_errors().first() {
+        bail!("a plugin failed on this file: {e}");
+    }
     std::fs::write(output, wav::write(&w))
         .with_context(|| format!("writing {}", output.display()))?;
     let seconds = w.samples.len() as f32 / channels as f32 / w.sample_rate as f32;
@@ -340,11 +347,11 @@ fn render(input: &PathBuf, output: &PathBuf, key: Option<&str>, plugins: &[Strin
         "{} -> {}: {name} ({} effects, {:.1} s, {} Hz, {} ch, {} frames delay)",
         input.display(),
         output.display(),
-        chain.len(),
+        effects,
         seconds,
         w.sample_rate,
         w.channels,
-        chain.latency()
+        delay
     );
     Ok(())
 }

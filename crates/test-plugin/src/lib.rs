@@ -1,5 +1,6 @@
 //! A stereo-only VST3 gain plugin, for openwave-fx's tests. One parameter
-//! (gain: normalized 0..1 is a factor of 0..2), saved as its state.
+//! (gain: normalized 0..1 is a factor of 0..2), saved as its state. Negative
+//! values make it crash, see the `CRASH_` constants.
 
 #![cfg(windows)]
 #![allow(non_snake_case)]
@@ -14,6 +15,18 @@ use vst3::{Class, ComRef, ComWrapper, uid};
 /// The latency it claims, in frames.
 pub const LATENCY: u32 = 16;
 pub const NAME: &str = "openwave-fx test gain";
+
+/// A state that makes processing fault.
+pub const CRASH_PROCESSING: f64 = -1.0;
+/// A state that makes processing fault on a thread of the plugin's own.
+pub const CRASH_THREAD: f64 = -2.0;
+/// A state the processor faults on taking.
+pub const CRASH_SET_STATE: f64 = -3.0;
+
+/// A real access violation.
+fn fault() {
+    unsafe { std::ptr::without_provenance_mut::<u8>(8).write_volatile(1) };
+}
 
 /// The plugin's DLL, as this build made it: for tests, run from the build
 /// folder.
@@ -120,7 +133,11 @@ impl IComponentTrait for Processor {
         kResultOk
     }
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
-        unsafe { self.0.read(state) }
+        let result = unsafe { self.0.read(state) };
+        if self.0.get() == CRASH_SET_STATE {
+            fault();
+        }
+        result
     }
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
         let Some(stream) = (unsafe { ComRef::from_raw(state) }) else {
@@ -186,6 +203,11 @@ impl IAudioProcessorTrait for Processor {
         }
         if data.numInputs != 1 || data.numOutputs != 1 {
             return kResultFalse;
+        }
+        if self.0.get() == CRASH_PROCESSING {
+            fault();
+        } else if self.0.get() == CRASH_THREAD {
+            let _ = std::thread::spawn(fault).join();
         }
         let gain = 2.0 * self.0.get() as f32;
         unsafe {

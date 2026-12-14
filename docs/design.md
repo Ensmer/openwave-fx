@@ -105,11 +105,23 @@ parameter changes into the same handoff.
   `%CommonProgramFiles%\VST3` (administrators' to write) and approved under
   `HKLM\SOFTWARE\openwave-fx\Plugins`. A plugin's saved state still comes from
   that file, so approving one trusts its handling of any state.
-- A crashing plugin takes down `audiodg.exe` and with it all Windows audio
-  until it restarts. A marker in `%ProgramData%\openwave-fx\plugins` is written
-  before a plugin loads and removed once it has processed 2 s or closed; one
-  left by another process turns the plugin off until approved again. A crash
-  after those 2 s is not caught.
+- A plugin shares `audiodg.exe`, so a crash is contained only as far as that
+  allows. Calls into it (loading, processing, state, closing) run under
+  structured exception handling (`microseh`): after a fault the plugin is never
+  called or destroyed again (its objects are leaked), audio passes it dry, and
+  the watcher builds a new chain, which starts a fresh instance. A second fault
+  within ten minutes, or one while loading, switches it off with a `.crashed`
+  marker in `%ProgramData%\openwave-fx\plugins`, until approved again.
+- A fault nothing catches (on a thread of the plugin's own) still ends
+  `audiodg.exe` and with it all Windows audio until it restarts. An unhandled
+  exception filter writes the marker first if the fault is in the plugin's
+  DLL, so it does not load again. A `.loading` marker, written before a plugin
+  loads and removed once it has processed 2 s or closed, covers a new plugin
+  whatever kills the process.
+- Not covered: a plugin that hangs; one that corrupts memory and leaves the
+  engine to fail somewhere else; a process ended outright (`abort`, fail-fast)
+  after those 2 s. Only hosting plugins in a process of their own would cover
+  these.
 - Plugins stay loaded once loaded; a config change makes new instances.
 - A plugin that needs a network licence check, iLok or the user's profile may
   not load under `LOCAL SERVICE`.

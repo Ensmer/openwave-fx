@@ -6,10 +6,11 @@
 //! - the file is in the system VST3 folder (administrators' to write);
 //! - an administrator approved it (`fxtool plugin allow`), recorded under
 //!   `HKLM\SOFTWARE\openwave-fx\Plugins`;
-//! - it did not take the audio engine down last time. A marker file is
-//!   written before a plugin loads and removed once it has processed a couple
-//!   of seconds (or been closed properly); one left by another process means
-//!   it crashed, and it stays off until approved again.
+//! - it has not been marked as crashed. It is if it crashes while loading,
+//!   twice in ten minutes later on, or takes the audio engine down; then it
+//!   stays off until approved again. (A marker written before a plugin loads,
+//!   and removed once it has processed a couple of seconds, catches the
+//!   crashes nothing else can.)
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,8 +23,9 @@ use openwave_fx_dsp::Vst3Config;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::HSTRING;
 
+use crate::crash;
 use crate::module;
-use crate::plugin::Plugin;
+use crate::plugin::{LoadError, Plugin, State};
 
 /// Under `HKEY_LOCAL_MACHINE`: a value per approved plugin, named by its
 /// DLL's path ([`approval_name`]), holding 1.
@@ -113,11 +115,22 @@ impl Policy {
     /// The plugin, if the policy lets it load.
     pub fn load(&self, config: &Vst3Config) -> Result<Plugin, String> {
         let dll = self.check(config)?;
+        let state = State::from_config(config)?;
         let guard = Guard::arm(&self.markers, &dll)?;
-        let mut plugin = Plugin::load(&Vst3Config {
-            path: dll.to_string_lossy().into_owned(),
-            ..config.clone()
-        })?;
+        let crashed = self
+            .markers
+            .join(format!("{}.crashed", marker_name(&dll.to_string_lossy())));
+        let mut plugin = match Plugin::load_dll(&dll, config.class.as_deref(), &state) {
+            Ok(plugin) => plugin,
+            Err(e) => {
+                if let LoadError::Crashed(_) = e {
+                    let _ = std::fs::write(&crashed, "");
+                }
+                return Err(e.into());
+            }
+        };
+        crash::watch(&dll, &crashed);
+        plugin.blame(&dll, crashed);
         plugin.guard = Some(guard);
         Ok(plugin)
     }

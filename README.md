@@ -58,10 +58,14 @@ The filter runs inside Windows' audio service, so it loads a plugin only if:
 
 - it is installed in `%CommonProgramFiles%\VST3`;
 - an administrator approved it with `fxtool plugin allow`;
-- it did not crash the service while loading last time (`allow` it again to
-  retry).
+- it has not been switched off for crashing (`allow` it again to retry).
 
 A plugin it leaves out is named in `fxtool log`; the other effects still run.
+
+If a plugin crashes while processing, your voice carries on without it and it
+is started again; a second crash within ten minutes switches it off. Some
+crashes can't be caught that way and still stop Windows audio until the service
+restarts: the plugin is then switched off. A plugin that hangs is not handled.
 A plugin starts with its default settings, which for some does nothing (a
 compressor or denoiser at zero): set it up with `fxtool plugin edit`. While the
 editor is open, each change is saved and reaches the running plugin within half

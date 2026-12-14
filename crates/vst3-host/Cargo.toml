@@ -11,12 +11,17 @@ openwave-fx-dsp.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22.1"
+microseh = "1.2.0"
 vst3 = "0.3.0"
 windows-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_Registry",
