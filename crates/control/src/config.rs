@@ -135,13 +135,15 @@ impl Config {
             "# openwave-fx: effects per microphone. See `fxtool mics` for ids.\n\n{}",
             toml::to_string_pretty(self)?
         );
-        // A whole new file, so the filter never reads half of one. Where only
-        // the file itself may be written (the installed config: its folder is
-        // administrators'), it is rewritten in place; the filter keeps its
-        // effects through a half-written read and takes the next one.
+        // A whole new file, so the filter never reads half of one, put in
+        // place keeping the old one's permissions (the installer lets every
+        // user edit the installed config). Where only the file itself may be
+        // written (that config's folder is administrators'), it is rewritten
+        // in place; the filter keeps its effects through a half-written read
+        // and takes the next one.
         let tmp = path.with_extension("toml.tmp");
         let replaced = std::fs::write(&tmp, &text).and_then(|()| {
-            std::fs::rename(&tmp, path).inspect_err(|_| {
+            replace(&tmp, path).inspect_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
             })
         });
@@ -224,6 +226,29 @@ pub const CONFIG_ENV: &str = "OPENWAVE_FX_CONFIG";
 
 /// `%ProgramData%\openwave-fx\config.toml` on Windows, `$XDG_CONFIG_HOME`
 /// (or `~/.config`) elsewhere; [`CONFIG_ENV`] overrides it.
+/// Puts `new` in place of `path`. On Windows an existing file's permissions
+/// stay: a rename would give it the folder's instead.
+fn replace(new: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if path.exists() {
+        use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+        use windows::core::{HSTRING, PCWSTR};
+        let (old, new) = (HSTRING::from(path), HSTRING::from(new));
+        return unsafe {
+            ReplaceFileW(
+                &old,
+                &new,
+                PCWSTR::null(),
+                REPLACE_FILE_FLAGS(0),
+                None,
+                None,
+            )
+        }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff));
+    }
+    std::fs::rename(new, path)
+}
+
 /// The audio filter's log, next to the config: the filter's account (LOCAL
 /// SERVICE) can create files there, and anyone can read them.
 pub fn log_path() -> Result<PathBuf> {
@@ -321,6 +346,34 @@ mod tests {
         c.set_preset(ID, Some("Mic"), Some("clean")).unwrap();
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The installer lets every user edit the config; a save by anyone must
+    /// keep that.
+    #[cfg(windows)]
+    #[test]
+    fn saving_keeps_the_files_permissions() {
+        let dir = std::env::temp_dir().join(format!("openwave-fx-acl-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut c = Config::default();
+        c.save(&path).unwrap();
+        let icacls = |args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // An explicit grant (not inherited: no "(I)") to BUILTIN\Users.
+        icacls(&["/grant", "*S-1-5-32-545:(R,W)"]);
+        assert!(icacls(&[]).contains(":(R,W)"));
+        c.set_preset(ID, Some("Mic"), Some("robot")).unwrap();
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        assert!(icacls(&[]).contains(":(R,W)"), "the grant survives a save");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
