@@ -1,6 +1,6 @@
 [package]
 name = "openwave-fx-fxtool"
-description = "Command line for openwave-fx: list microphones and presets, set a mic's preset, render a WAV file through a preset."
+description = "Command line for openwave-fx: microphones, presets, effects, VST3 plugins and the audio filter."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

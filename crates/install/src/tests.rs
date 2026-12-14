@@ -11,7 +11,7 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
-/// A machine with an empty Wave:1 effects key, the DLL built in `dir`.
+/// A machine with a microphone's empty effects key, the DLL built in `dir`.
 fn setup(name: &str) -> (MemRegistry, Paths) {
     let dir = temp(name);
     std::fs::write(dir.join(DLL_NAME), b"dll").unwrap();

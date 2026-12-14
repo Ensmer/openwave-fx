@@ -5,7 +5,7 @@
 //! ```toml
 //! [[mic]]
 //! id = "{0.0.1.00000000}.{9fe3d5ee-c1ec-4058-a34c-fa51f3f42f9b}"
-//! name = "Microphone (Elgato Wave:1)"   # for people; the id is what counts
+//! name = "Microphone (USB Audio Device)"   # for people; the id is what counts
 //! preset = "broadcast"                  # a preset, then...
 //!
 //! [[mic.effect]]                        # ...these effects after it
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn reads_the_documented_format() {
         let text = format!(
-            "[[mic]]\nid = \"{ID}\"\nname = \"Microphone (Elgato Wave:1)\"\npreset = \"broadcast\"\n\n\
+            "[[mic]]\nid = \"{ID}\"\nname = \"Microphone (USB Audio Device)\"\npreset = \"broadcast\"\n\n\
              [[mic.effect]]\ntype = \"gain\"\ngain = 2\n"
         );
         let c = Config::parse(&text).unwrap();
@@ -573,6 +573,7 @@ mod tests {
     fn saves_and_loads() {
         let dir = std::env::temp_dir().join(format!("openwave-fx-test-{}", std::process::id()));
         let path = dir.join("config.toml");
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Config::load(&path).unwrap(), Config::default());
         let mut c = Config::default();
         c.set_preset(ID, Some("Mic"), Some("clean")).unwrap();

@@ -20,6 +20,8 @@ fn folder() -> PathBuf {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
+    // Left by an earlier run, with its crash markers.
+    let _ = std::fs::remove_dir_all(&dir);
     let inner = dir.join(r"plugins\Test.vst3\Contents\x86_64-win");
     std::fs::create_dir_all(&inner).unwrap();
     std::fs::copy(openwave_fx_test_plugin::dll(), inner.join("Test.vst3")).unwrap();

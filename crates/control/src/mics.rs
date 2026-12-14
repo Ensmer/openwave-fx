@@ -7,7 +7,7 @@ use anyhow::Result;
 pub struct Mic {
     /// Windows endpoint ID, e.g. `{0.0.1.00000000}.{9fe3d5ee-...}`.
     pub id: String,
-    /// The name Windows shows, e.g. "Microphone (Elgato Wave:1)".
+    /// The name Windows shows, e.g. "Microphone (USB Audio Device)".
     pub name: String,
     pub state: MicState,
 }

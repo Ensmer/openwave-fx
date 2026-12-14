@@ -6,19 +6,25 @@ with no virtual device and no added delay beyond what an effect itself needs.
 Written in Rust: a library for apps that offer voice effects, and a command
 line, `fxtool`.
 
-## Status
+## Features
 
-| Part | State |
-|------|-------|
-| Built-in effects (`crates/dsp`) | Done: high-pass, low-pass, peak, low/high shelf, noise gate, compressor, limiter, de-esser, gain, ring modulator (robot) |
-| Presets | Done: `clean`, `broadcast`, `quiet-room`, `robot`, and your own |
-| Config and microphone list (`crates/control`) | Done |
-| `fxtool` command line | Done: list mics and presets, set a mic's preset, save your own, switch single effects off, render a WAV file through a preset |
-| Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; runs on a real mic (an Elgato Wave:1 on Windows 11), mono and stereo apps alike |
-| Installer for the filter (`crates/install`) | Done: adds the filter to a mic and takes it off again, putting back the mic's own settings; used on a real PC |
-| VST3 hosting (`crates/vst3-host`) | Done: 64-bit plugins in the chain, their editors, admin approval; tried with real plugins through `fxtool`, and RNNoise inside Windows' audio service on a real mic |
+- Built-in effects: EQ filters, noise gate, compressor, limiter, de-esser, gain
+  and a robot voice, with no added delay.
+- Presets, built in or your own, and switching single effects off.
+- 64-bit VST3 plugins, with their own editors and live preview, from the system
+  folder or folders of yours.
+- A plugin that crashes is skipped and restarted, where Windows allows it.
+- Changes reach a running microphone within a quarter of a second, without
+  restarting apps.
+- Installs on the microphones you choose, and uninstalls to their own settings.
+- A command line, `fxtool`, and Rust libraries for apps that offer the effects.
 
-See [docs/design.md](docs/design.md) for how it fits together.
+## How it works
+
+Windows' audio service (`audiodg.exe`) passes every microphone through a chain
+of audio filters (APOs) before apps see it. openwave-fx adds one of its own to
+the microphones you choose. The filter reads a config file and runs each
+microphone's effects from it; `fxtool` and other apps only edit that file.
 
 ## Effects
 
@@ -76,15 +82,16 @@ Folders made outside `Program Files` usually let any signed-in user change
 them; `folder add` says so and prints the `icacls` commands that lock one
 down. `fxtool plugin list` names each plugin the filter would refuse, and why.
 
+A plugin starts with its default settings, which for some does nothing (a
+compressor or denoiser at zero): set it up with `fxtool plugin edit`. While the
+editor is open, each change is saved and reaches the running plugin within half
+a second; there is no cancel. Plugins that need a licence check online or files
+in your user folder may not work in the service.
+
 If a plugin crashes while processing, your voice carries on without it and it
 is started again; a second crash within ten minutes switches it off. Some
 crashes can't be caught that way and still stop Windows audio until the service
 restarts: the plugin is then switched off. A plugin that hangs is not handled.
-A plugin starts with its default settings, which for some does nothing (a
-compressor or denoiser at zero): set it up with `fxtool plugin edit`. While the
-editor is open, each change is saved and reaches the running plugin within half
-a second; there is no cancel. Plugins that need a licence check online or
-files in your user folder may not work in the service.
 
 ## Command line
 
@@ -122,12 +129,13 @@ driver has its own effects is left alone unless you pass `--replace`. The
 
 `%ProgramData%\openwave-fx\config.toml` (machine-wide: the filter runs in
 Windows' audio service, which can't read your user folders;
-`OPENWAVE_FX_CONFIG` points elsewhere):
+`OPENWAVE_FX_CONFIG` points elsewhere). Any user can edit it once the filter is
+installed:
 
 ```toml
 [[mic]]
 id = "{0.0.1.00000000}.{9fe3d5ee-c1ec-4058-a34c-fa51f3f42f9b}"   # from `fxtool mics`
-name = "Microphone (Elgato Wave:1)"
+name = "Microphone (USB Audio Device)"
 preset = "broadcast"
 
 [[mic.effect]]          # extra effects after the preset
@@ -161,6 +169,16 @@ path = 'C:\Program Files\Common Files\VST3\RNNoise\rnnoise.vst3'
 `enabled = false` keeps a microphone's settings but runs nothing. Changes apply to a
 running stream within a quarter of a second.
 
+## Known limits
+
+- Apps that open the microphone in raw mode (asking Windows for unprocessed
+  sound) or in exclusive mode get it without the effects.
+- A driver update can take the filter off a microphone; `fxtool install` puts
+  it back.
+- Plugins run inside Windows' audio service. One that hangs, or corrupts
+  memory, can stop all Windows audio.
+- Changing a plugin in its editor can leave a rare short gap in the sound.
+
 ## Build
 
 ```powershell
@@ -168,20 +186,22 @@ cargo build --release
 cargo test
 ```
 
+This puts `fxtool.exe` and the filter's DLL in `target\release`. There is no
+packaged release yet.
+
 Rust stable (edition 2024); `mise.toml` pins the toolchain for
 [mise](https://mise.jdx.dev).
 
 ## Layout
 
 ```
-crates/dsp        effects, chains, presets (no I/O)
-crates/control    config file and microphone list; what apps use to drive it
-crates/fxtool     command line
-crates/apo        the audio filter Windows runs on a mic (a COM DLL)
-crates/install    adds the filter to a mic and removes it
-crates/vst3-host  runs VST3 plugins and shows their editors
+crates/dsp          effects, chains, presets (no I/O)
+crates/control      config file and microphone list; what apps use to drive it
+crates/fxtool       command line
+crates/apo          the audio filter Windows runs on a mic (a COM DLL)
+crates/install      adds the filter to a mic and removes it
+crates/vst3-host    runs VST3 plugins and shows their editors
 crates/test-plugin  a tiny plugin the tests load
-docs/design.md    how it fits together
 ```
 
 ## License

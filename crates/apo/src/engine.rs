@@ -349,7 +349,10 @@ mod tests {
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("openwave-fx-engine-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join(name)
+        // Left by an earlier run: process ids come round again.
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        path
     }
 
     fn gain_config(gain: f32) -> String {
