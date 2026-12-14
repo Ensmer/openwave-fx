@@ -14,13 +14,11 @@ line, `fxtool`.
 | Presets | Done: `clean`, `broadcast`, `quiet-room`, `robot` |
 | Config and microphone list (`crates/control`) | Done |
 | `fxtool` command line | Done: list mics and presets, set a mic's preset, render a WAV file through a preset |
-| Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; tested by loading the DLL the way Windows does, not yet on a real mic |
-| Installer for the filter (`crates/install`) | Done: adds the filter to a mic and takes it off again, putting back the mic's own settings; dry runs on a real PC, not yet run for real |
+| Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; runs on a real mic (an Elgato Wave:1 on Windows 11), mono and stereo apps alike |
+| Installer for the filter (`crates/install`) | Done: adds the filter to a mic and takes it off again, putting back the mic's own settings; used on a real PC |
 | VST3 hosting (`crates/vst3-host`) | Not written yet |
 
-Nothing has run inside Windows' audio service yet: the first real
-`fxtool install` is the test. See [docs/design.md](docs/design.md) for how it
-fits together.
+See [docs/design.md](docs/design.md) for how it fits together.
 
 ## Effects
 
@@ -49,6 +47,7 @@ fxtool presets                                # built-in presets
 fxtool use 1 broadcast                        # use a preset on mic 1 (or an id, or part of its name)
 fxtool clear 1                                # remove mic 1's effects
 fxtool render in.wav out.wav --preset robot   # hear what a preset does
+fxtool log                                     # the filter's log, followed as it grows
 ```
 
 Adding the filter to a microphone needs an administrator terminal:

@@ -94,10 +94,11 @@ parameter changes into the same handoff.
   until it restarts. The APO should load plugins only from a list the user
   approved, and disable a plugin that crashed on the previous run.
 
-## To check on the first real install
+## Known limits
 
-- How Windows 11 24H2 treats APOs added to an endpoint's `FxProperties`
-  outside a driver package (driver updates can reset them, and the "Audio
-  enhancements" switch turns them off).
-- Whether apps opening the microphone in exclusive or raw mode bypass the APO
-  (they do for raw mode; communications apps usually use the default mode).
+- Apps that open the microphone in raw mode (asking Windows for unprocessed
+  sound) or in exclusive mode get it without the effects: Windows runs no
+  stream effects there.
+- A driver update can reset the microphone's `FxProperties`, taking the
+  filter off; `fxtool install` puts it back. The "Audio enhancements" switch
+  in Sound settings turns it off.
