@@ -1,0 +1,232 @@
+//! `fxtool plugin`: list VST3 plugins, approve them for the audio filter, put
+//! them on a microphone and open their editors.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use openwave_fx_control::{Config, EffectConfig, Mic, Vst3Config};
+use openwave_fx_install::{Registry, Value, WinRegistry, is_admin};
+use openwave_fx_vst3_host::{
+    APPROVED_KEY, PluginClass, Policy, approval_name, classes, edit, installed, is_approved,
+    plugin_folder, resolve,
+};
+
+/// The crash markers the filter keeps next to its config.
+fn markers(config: &Path) -> PathBuf {
+    config.with_file_name("plugins")
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+}
+
+/// The effects in a plugin file, errors as `anyhow`'s.
+fn effects_in(path: &Path) -> Result<Vec<PluginClass>> {
+    classes(path).map_err(|e| anyhow!(e))
+}
+
+/// The plugin `selector` names: a `.vst3` file or bundle, or a unique part of
+/// an installed plugin's file or effect name (case ignored).
+pub fn find(selector: &str) -> Result<PluginClass> {
+    let path = Path::new(selector);
+    if path.exists() {
+        return effects_in(path)?
+            .into_iter()
+            .next()
+            .with_context(|| format!("{selector} has no audio effect"));
+    }
+    let want = selector.to_lowercase();
+    let folder = plugin_folder();
+    let all = installed(&folder);
+    // By file name first, which needs no plugin loaded.
+    let mut hits: Vec<PluginClass> = all
+        .iter()
+        .filter(|p| stem(p).to_lowercase().contains(&want))
+        .filter_map(|p| classes(p).ok()?.into_iter().next())
+        .collect();
+    if hits.is_empty() {
+        hits = all
+            .iter()
+            .flat_map(|p| classes(p).unwrap_or_default())
+            .filter(|c| c.name.to_lowercase().contains(&want))
+            .collect();
+    }
+    let exact: Vec<usize> = (0..hits.len())
+        .filter(|&i| {
+            hits[i].name.to_lowercase() == want || stem(&hits[i].path).to_lowercase() == want
+        })
+        .collect();
+    if let [one] = exact[..] {
+        return Ok(hits.swap_remove(one));
+    }
+    match hits.len() {
+        1 => Ok(hits.remove(0)),
+        0 => bail!(
+            "no plugin matches \"{selector}\"; see `fxtool plugin list` (plugins are looked for in \
+             {})",
+            folder.display()
+        ),
+        _ => {
+            let names: Vec<&str> = hits.iter().map(|c| c.name.as_str()).collect();
+            bail!(
+                "\"{selector}\" matches {}; be more specific, or give the file",
+                names.join(", ")
+            )
+        }
+    }
+}
+
+/// How the config names a plugin.
+pub fn settings(class: &PluginClass) -> Result<Vst3Config> {
+    Ok(Vst3Config {
+        path: approval_name(&class.path).map_err(|e| anyhow!(e))?,
+        class: Some(class.id.clone()),
+        ..Default::default()
+    })
+}
+
+/// Whether a config entry is this plugin.
+fn is_this(effect: &EffectConfig, class: &PluginClass) -> bool {
+    let EffectConfig::Vst3(p) = effect else {
+        return false;
+    };
+    let same_file = resolve(Path::new(&p.path)).is_ok_and(|dll| {
+        approval_name(&dll)
+            .is_ok_and(|a| approval_name(&class.path).is_ok_and(|b| a.eq_ignore_ascii_case(&b)))
+    });
+    same_file
+        && p.class
+            .as_ref()
+            .is_none_or(|id| id.eq_ignore_ascii_case(&class.id))
+}
+
+pub fn list(config: &Path) -> Result<()> {
+    let folder = plugin_folder();
+    let all = installed(&folder);
+    if all.is_empty() {
+        println!("No VST3 plugins in {}.", folder.display());
+    }
+    for dll in all {
+        let approved = if Policy::crashed(&markers(config), &dll) {
+            "off: crashed the audio engine"
+        } else if is_approved(&dll) {
+            "approved"
+        } else {
+            "not approved"
+        };
+        match classes(&dll) {
+            Ok(found) => {
+                for c in found {
+                    let by = if c.vendor.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  by {}", c.vendor)
+                    };
+                    println!("{}{by}  [{approved}]", c.name);
+                    println!("   {}", c.path.display());
+                }
+            }
+            Err(e) => println!("(unreadable) {e}"),
+        }
+    }
+    Ok(())
+}
+
+pub fn allow(selector: &str, config: &Path, allow: bool) -> Result<()> {
+    let class = find(selector)?;
+    let name = approval_name(&class.path).map_err(|e| anyhow!(e))?;
+    if !is_admin() {
+        bail!("this needs an administrator: run fxtool from an administrator terminal");
+    }
+    if allow {
+        WinRegistry.set(APPROVED_KEY, &name, &Value::dword(1), true)?;
+        Policy::forgive(&markers(config), &class.path).map_err(|e| anyhow!(e))?;
+        println!("Approved for the audio filter: {name}");
+        if !Path::new(&name).starts_with(plugin_folder()) {
+            println!(
+                "Note: the filter only loads plugins from {}.",
+                plugin_folder().display()
+            );
+        }
+    } else {
+        WinRegistry.delete(APPROVED_KEY, &name)?;
+        println!("No longer approved: {name}");
+    }
+    Ok(())
+}
+
+pub fn add(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
+    let class = find(selector)?;
+    let mut config = Config::load(path)?;
+    let entry = config.mic_mut(&mic.id, Some(&mic.name));
+    entry.enabled = true;
+    entry.effects.push(EffectConfig::Vst3(settings(&class)?));
+    config.save(path)?;
+    println!(
+        "{}: added {}, saved to {}",
+        mic.name,
+        class.name,
+        path.display()
+    );
+    if !is_approved(&class.path) {
+        println!(
+            "The filter leaves it out until an administrator runs `fxtool plugin allow \
+             \"{selector}\"`."
+        );
+    }
+    println!("It has its default settings; change them with `fxtool plugin edit`.");
+    Ok(())
+}
+
+pub fn remove(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
+    let class = find(selector)?;
+    let mut config = Config::load(path)?;
+    let entry = config.mic_mut(&mic.id, Some(&mic.name));
+    let before = entry.effects.len();
+    entry.effects.retain(|e| !is_this(e, &class));
+    if entry.effects.len() == before {
+        bail!("{} doesn't have {}", mic.name, class.name);
+    }
+    config.save(path)?;
+    println!("{}: removed {}", mic.name, class.name);
+    Ok(())
+}
+
+/// Opens the editor of the microphone's plugin, and saves what it is set to
+/// when the window closes.
+pub fn editor(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
+    let class = find(selector)?;
+    let config = Config::load(path)?;
+    let (index, current) = config
+        .mic(&mic.id)
+        .and_then(|m| {
+            m.effects.iter().enumerate().find_map(|(i, e)| match e {
+                EffectConfig::Vst3(p) if is_this(e, &class) => Some((i, p.clone())),
+                _ => None,
+            })
+        })
+        .with_context(|| {
+            format!(
+                "{} doesn't have {}; add it with `fxtool plugin add` first",
+                mic.name, class.name
+            )
+        })?;
+    println!(
+        "Editing {} for {}; close its window to save.",
+        class.name, mic.name
+    );
+    let state =
+        edit(&current, &format!("{} - {}", class.name, mic.name)).map_err(|e| anyhow!(e))?;
+    let mut updated = current.clone();
+    state.write_to(&mut updated);
+    // Read again: the file may have changed while the editor was open.
+    let mut config = Config::load(path)?;
+    match config.mic_mut(&mic.id, None).effects.get_mut(index) {
+        Some(EffectConfig::Vst3(p)) if p.path == current.path => *p = updated,
+        _ => bail!("the microphone's effects changed while the editor was open; nothing saved"),
+    }
+    config.save(path)?;
+    println!("Saved to {}.", path.display());
+    Ok(())
+}

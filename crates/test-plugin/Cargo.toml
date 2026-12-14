@@ -1,0 +1,14 @@
+[package]
+name = "openwave-fx-test-plugin"
+description = "A tiny VST3 gain plugin for openwave-fx's tests: not for use."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+# The plugin the tests load, and a Rust library so cargo builds it for them.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vst3 = "0.3.0"

@@ -4,12 +4,16 @@
 mod install;
 #[cfg(windows)]
 mod log;
+#[cfg(windows)]
+mod plugin;
 mod wav;
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+#[cfg(windows)]
+use openwave_fx_control::EffectConfig;
 use openwave_fx_control::config::default_path;
 use openwave_fx_control::{Config, Mic, list_mics, preset, presets};
 use openwave_fx_dsp::Chain;
@@ -45,13 +49,20 @@ enum Command {
         /// A number from `fxtool mics`, an id, or part of the name
         mic: String,
     },
-    /// Run a WAV file through a preset, to hear what it does
+    /// Run a WAV file through a preset or plugins, to hear what they do
     Render {
         input: PathBuf,
         output: PathBuf,
+        #[arg(long, required_unless_present = "plugin")]
+        preset: Option<String>,
+        /// A VST3 plugin, after the preset: its file, or part of its name
+        /// (may be given more than once)
         #[arg(long)]
-        preset: String,
+        plugin: Vec<String>,
     },
+    /// VST3 plugins: list, approve, put on a microphone, open their editors
+    #[command(subcommand)]
+    Plugin(PluginCommand),
     /// Add the audio filter to a microphone, so Windows runs its effects
     /// (needs an administrator)
     Install {
@@ -83,6 +94,43 @@ enum Command {
     Status,
     /// Show the audio filter's log and follow it
     Log,
+}
+
+#[derive(Subcommand)]
+enum PluginCommand {
+    /// The installed plugins, and which the audio filter may load
+    List,
+    /// Let the audio filter load a plugin (needs an administrator)
+    Allow {
+        /// A `.vst3` file, or part of its name
+        plugin: String,
+    },
+    /// Stop the audio filter loading a plugin (needs an administrator)
+    Deny {
+        /// A `.vst3` file, or part of its name
+        plugin: String,
+    },
+    /// Put a plugin on a microphone, after its other effects
+    Add {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// A `.vst3` file, or part of its name
+        plugin: String,
+    },
+    /// Take a plugin off a microphone
+    Remove {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// A `.vst3` file, or part of its name
+        plugin: String,
+    },
+    /// Open the editor of a microphone's plugin; closing it saves
+    Edit {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// A `.vst3` file, or part of its name
+        plugin: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -176,7 +224,19 @@ fn main() -> Result<()> {
             input,
             output,
             preset: key,
-        } => render(&input, &output, &key),
+            plugin,
+        } => render(&input, &output, key.as_deref(), &plugin),
+        #[cfg(windows)]
+        Command::Plugin(command) => match command {
+            PluginCommand::List => plugin::list(&path),
+            PluginCommand::Allow { plugin: p } => plugin::allow(&p, &path, true),
+            PluginCommand::Deny { plugin: p } => plugin::allow(&p, &path, false),
+            PluginCommand::Add { mic, plugin: p } => plugin::add(&pick(&mic)?, &p, &path),
+            PluginCommand::Remove { mic, plugin: p } => plugin::remove(&pick(&mic)?, &p, &path),
+            PluginCommand::Edit { mic, plugin: p } => plugin::editor(&pick(&mic)?, &p, &path),
+        },
+        #[cfg(not(windows))]
+        Command::Plugin(_) => bail!("VST3 plugins are for Windows only"),
         #[cfg(windows)]
         Command::Install {
             mic,
@@ -226,14 +286,48 @@ fn pick(selector: &str) -> Result<Mic> {
     }
 }
 
-fn render(input: &PathBuf, output: &PathBuf, key: &str) -> Result<()> {
-    let p =
-        preset(key).with_context(|| format!("unknown preset \"{key}\"; see `fxtool presets`"))?;
+/// The preset's effects, then the plugins.
+fn chain(key: Option<&str>, plugins: &[String]) -> Result<(String, Chain)> {
+    let mut names = Vec::new();
+    let mut effects = Vec::new();
+    if let Some(key) = key {
+        let p = preset(key)
+            .with_context(|| format!("unknown preset \"{key}\"; see `fxtool presets`"))?;
+        names.push(p.name);
+        effects = p.effects;
+    }
+    #[cfg(windows)]
+    {
+        for selector in plugins {
+            let class = plugin::find(selector)?;
+            names.push(class.name.clone());
+            effects.push(EffectConfig::Vst3(plugin::settings(&class)?));
+        }
+    }
+    #[cfg(not(windows))]
+    if !plugins.is_empty() {
+        bail!("VST3 plugins are for Windows only");
+    }
+    #[cfg(windows)]
+    let chain = Chain::with_plugins(&effects, |p| {
+        let plugin = openwave_fx_vst3_host::Plugin::load(p)?;
+        Ok(Some(Box::new(plugin) as Box<dyn openwave_fx_dsp::Effect>))
+    })?;
+    #[cfg(not(windows))]
+    let chain = Chain::new(&effects)?;
+    Ok((names.join(" + "), chain))
+}
+
+fn render(input: &PathBuf, output: &PathBuf, key: Option<&str>, plugins: &[String]) -> Result<()> {
+    let (name, mut chain) = chain(key, plugins)?;
     let bytes = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
     let mut w = wav::read(&bytes).with_context(|| format!("reading {}", input.display()))?;
-    let mut chain = Chain::new(&p.effects)?;
     let channels = usize::from(w.channels);
     chain.prepare(w.sample_rate as f32, channels);
+    #[cfg(windows)]
+    if let Some(e) = openwave_fx_vst3_host::take_errors().first() {
+        bail!("a plugin cannot run on this file: {e}");
+    }
     // Windows' audio engine hands the filter 10 ms at a time; do the same.
     let block = (w.sample_rate as usize / 100).max(1) * channels;
     for chunk in w.samples.chunks_mut(block) {
@@ -243,10 +337,9 @@ fn render(input: &PathBuf, output: &PathBuf, key: &str) -> Result<()> {
         .with_context(|| format!("writing {}", output.display()))?;
     let seconds = w.samples.len() as f32 / channels as f32 / w.sample_rate as f32;
     println!(
-        "{} -> {}: {} ({} effects, {:.1} s, {} Hz, {} ch, {} frames delay)",
+        "{} -> {}: {name} ({} effects, {:.1} s, {} Hz, {} ch, {} frames delay)",
         input.display(),
         output.display(),
-        p.name,
         chain.len(),
         seconds,
         w.sample_rate,

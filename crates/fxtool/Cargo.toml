@@ -19,3 +19,4 @@ openwave-fx-dsp.workspace = true
 [target.'cfg(windows)'.dependencies]
 openwave-fx-apo = { path = "../apo" }
 openwave-fx-install = { path = "../install" }
+openwave-fx-vst3-host.workspace = true

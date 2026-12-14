@@ -16,7 +16,7 @@ line, `fxtool`.
 | `fxtool` command line | Done: list mics and presets, set a mic's preset, render a WAV file through a preset |
 | Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; runs on a real mic (an Elgato Wave:1 on Windows 11), mono and stereo apps alike |
 | Installer for the filter (`crates/install`) | Done: adds the filter to a mic and takes it off again, putting back the mic's own settings; used on a real PC |
-| VST3 hosting (`crates/vst3-host`) | Not written yet |
+| VST3 hosting (`crates/vst3-host`) | Done: 64-bit plugins in the chain, their editors, admin approval; tried with real plugins through `fxtool`, and RNNoise inside Windows' audio service on a real mic |
 
 See [docs/design.md](docs/design.md) for how it fits together.
 
@@ -38,6 +38,34 @@ See [docs/design.md](docs/design.md) for how it fits together.
 
 Values outside an effect's range, unknown effects and misspelled settings are
 rejected when a preset or the config file is read.
+
+## VST3 plugins
+
+A microphone's chain can include 64-bit VST3 plugins:
+
+```powershell
+fxtool plugin list                            # installed plugins, and which are approved
+fxtool plugin allow rnnoise                   # let the filter load it (administrator, once)
+fxtool plugin add 1 rnnoise                   # after mic 1's other effects
+fxtool plugin edit 1 rnnoise                  # its own window; closing it saves
+fxtool plugin remove 1 rnnoise
+fxtool render in.wav out.wav --plugin rnnoise # hear it, without the filter
+```
+
+A plugin is named by part of its file or effect name, or by its file's path.
+
+The filter runs inside Windows' audio service, so it loads a plugin only if:
+
+- it is installed in `%CommonProgramFiles%\VST3`;
+- an administrator approved it with `fxtool plugin allow`;
+- it did not crash the service while loading last time (`allow` it again to
+  retry).
+
+A plugin it leaves out is named in `fxtool log`; the other effects still run.
+A plugin starts with its default settings, which for some does nothing (a
+compressor or denoiser at zero): set it up with `fxtool plugin edit`. You hear
+the change when the editor closes. Plugins that need a licence check online or
+files in your user folder may not work in the service.
 
 ## Command line
 
@@ -83,6 +111,17 @@ type = "gain"
 gain = 2
 ```
 
+A plugin is an effect too; `fxtool plugin add` and `edit` write it:
+
+```toml
+[[mic.effect]]
+type = "vst3"
+path = 'C:\Program Files\Common Files\VST3\RNNoise\rnnoise.vst3'
+# class = "..."            which effect, in a file that has several
+# state = "..."            the plugin's saved settings (base64)
+# controller-state = "..." its editor's
+```
+
 `enabled = false` keeps a microphone's settings but runs nothing. Changes apply to a
 running stream within a quarter of a second.
 
@@ -104,7 +143,8 @@ crates/control    config file and microphone list; what apps use to drive it
 crates/fxtool     command line
 crates/apo        the audio filter Windows runs on a mic (a COM DLL)
 crates/install    adds the filter to a mic and removes it
-crates/vst3-host  VST3 plugins (to do)
+crates/vst3-host  runs VST3 plugins and shows their editors
+crates/test-plugin  a tiny plugin the tests load
 docs/design.md    how it fits together
 ```
 

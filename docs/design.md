@@ -65,7 +65,8 @@ app   ----------------------------------------------+  live parameter changes
   set values there but not create keys). Every change is planned first and
   printable as a dry run; the plan logic runs against an in-memory registry
   in tests. Windows picks up the change when the audio service restarts.
-- **vst3-host**: loads VST3 plugins.
+- **vst3-host**: loads VST3 plugins, runs them as effects, shows their
+  editors, and decides which the filter may load.
 
 ## Config and live changes
 
@@ -84,15 +85,27 @@ parameter changes into the same handoff.
 
 - Only VST3 (MIT-licensed SDK since VST 3.8), through the MIT-licensed `vst3`
   Rust bindings; not `vst3-sys` (GPL-3). VST2 is not supported: its SDK is no
-  longer licensed to new hosts.
-- Only 64-bit plugins.
-- The plugin runs headless in the APO from saved state. Its editor opens in an
-  app, which loads the same plugin, shows the editor and saves the state.
-- Plugins that need a network licence check, iLok or the user's profile may not
-  load under `LOCAL SERVICE`.
+  longer licensed to new hosts. Only 64-bit plugins.
+- `dsp` only holds a plugin's settings (path, class, saved state);
+  `Chain::with_plugins` takes the loader, so `dsp` stays free of I/O.
+- The filter runs a plugin headless from its saved state. Its editor opens in
+  `fxtool` (`vst3-host::edit`), which passes what changes on to the plugin's
+  processor and saves both halves' state when the window closes.
+- A mono stream is processed as stereo and averaged back: some plugins accept
+  a mono layout and then crash in it.
+- The config is any user's to edit and the filter runs as `LOCAL SERVICE`, so
+  naming a plugin there is not enough: it must be in
+  `%CommonProgramFiles%\VST3` (administrators' to write) and approved under
+  `HKLM\SOFTWARE\openwave-fx\Plugins`. A plugin's saved state still comes from
+  that file, so approving one trusts its handling of any state.
 - A crashing plugin takes down `audiodg.exe` and with it all Windows audio
-  until it restarts. The APO should load plugins only from a list the user
-  approved, and disable a plugin that crashed on the previous run.
+  until it restarts. A marker in `%ProgramData%\openwave-fx\plugins` is written
+  before a plugin loads and removed once it has processed 2 s or closed; one
+  left by another process turns the plugin off until approved again. A crash
+  after those 2 s is not caught.
+- Plugins stay loaded once loaded; a config change makes new instances.
+- A plugin that needs a network licence check, iLok or the user's profile may
+  not load under `LOCAL SERVICE`.
 
 ## Known limits
 

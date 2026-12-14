@@ -261,7 +261,7 @@ impl Apo {
     /// The chain for `stream`; logs why there is none.
     fn build(&self, setup: &Setup, stream: &Stream) -> Option<Chain> {
         let path = setup.config.as_ref()?;
-        match load_chain(path, stream) {
+        match load_chain(path, stream, &log) {
             Ok(chain) => chain,
             Err(e) => {
                 log(&format!("{}: {e}", path.display()));

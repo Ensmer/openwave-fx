@@ -5,6 +5,7 @@ members = [
     "crates/control",
     "crates/apo",
     "crates/vst3-host",
+    "crates/test-plugin",
     "crates/install",
     "crates/fxtool",
 ]
@@ -18,6 +19,7 @@ license = "MIT"
 [workspace.dependencies]
 openwave-fx-dsp = { path = "crates/dsp" }
 openwave-fx-control = { path = "crates/control" }
+openwave-fx-vst3-host = { path = "crates/vst3-host" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }

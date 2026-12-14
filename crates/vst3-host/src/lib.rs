@@ -1,5 +1,25 @@
-//! VST3 plugin hosting. Not written yet; see docs/design.md.
+//! VST3 plugin hosting (64-bit Windows plugins), through the MIT-licensed
+//! `vst3` bindings.
 //!
-//! Plan: load 64-bit VST3 plugins with the MIT-licensed `vst3` bindings (not
-//! the GPL `vst3-sys`). In the audio filter a plugin runs headless from saved
-//! state; in an app the same plugin opens its editor and saves its state.
+//! - [`Plugin`] runs one plugin headless, from its saved state, as an
+//!   [`openwave_fx_dsp::Effect`].
+//! - [`Policy`] is what the audio filter loads through: only approved plugins
+//!   from the system VST3 folder, and not one that crashed last time.
+//! - [`edit`] opens a plugin's own editor window and returns the state to
+//!   save.
+
+#![cfg(windows)]
+
+mod com;
+mod editor;
+mod module;
+mod plugin;
+mod policy;
+
+pub use editor::edit;
+pub use module::{PluginClass, classes, installed, plugin_folder, resolve};
+pub use plugin::{Plugin, State, take_errors};
+pub use policy::{APPROVED_KEY, Policy, approval_name, is_approved};
+
+#[cfg(test)]
+mod tests;

@@ -10,7 +10,7 @@ mod filters;
 mod fun;
 mod preset;
 
-pub use config::{ConfigError, EffectConfig};
+pub use config::{ChainError, ConfigError, EffectConfig, Vst3Config};
 pub use dynamics::{Compressor, DeEsser, Gate, Limiter};
 pub use filters::{Biquad, FilterKind};
 pub use fun::RingMod;
@@ -37,12 +37,31 @@ pub struct Chain {
 }
 
 impl Chain {
-    /// Build a chain, checking every effect's settings first.
-    pub fn new(configs: &[EffectConfig]) -> Result<Self, ConfigError> {
+    /// Build a chain, checking every effect's settings first. For a chain
+    /// with plugins, see [`Chain::with_plugins`].
+    pub fn new(configs: &[EffectConfig]) -> Result<Self, ChainError> {
         let effects = configs
             .iter()
             .map(EffectConfig::build)
             .collect::<Result<_, _>>()?;
+        Ok(Chain { effects })
+    }
+
+    /// Build a chain, loading its plugins with `load`. `Ok(None)` from it
+    /// leaves that plugin out.
+    pub fn with_plugins(
+        configs: &[EffectConfig],
+        mut load: impl FnMut(&Vst3Config) -> Result<Option<Box<dyn Effect>>, String>,
+    ) -> Result<Self, ChainError> {
+        let mut effects = Vec::with_capacity(configs.len());
+        for config in configs {
+            match config {
+                EffectConfig::Vst3(plugin) => {
+                    effects.extend(load(plugin).map_err(ChainError::Plugin)?)
+                }
+                other => effects.push(other.build()?),
+            }
+        }
         Ok(Chain { effects })
     }
 

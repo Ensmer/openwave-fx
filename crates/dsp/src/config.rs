@@ -105,6 +105,27 @@ pub enum EffectConfig {
         #[serde(default = "d::ring_mix")]
         mix: f32,
     },
+    /// A VST3 plugin. This crate only holds its settings; running it takes a
+    /// plugin host (see [`crate::Chain::with_plugins`]).
+    Vst3(Vst3Config),
+}
+
+/// Which plugin to run, and what it saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Vst3Config {
+    /// The `.vst3` file or bundle folder.
+    pub path: String,
+    /// The effect in that file, 32 hex digits; `None`: its first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// The plugin's own settings, base64, as its editor saved them; `None`:
+    /// its defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Its editor's settings, base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller_state: Option<String>,
 }
 
 /// Defaults, tuned for speech.
@@ -202,6 +223,31 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// Why a chain could not be built.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChainError {
+    Setting(ConfigError),
+    /// A plugin that did not load, or no plugin host.
+    Plugin(String),
+}
+
+impl fmt::Display for ChainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChainError::Setting(e) => e.fmt(f),
+            ChainError::Plugin(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for ChainError {}
+
+impl From<ConfigError> for ChainError {
+    fn from(e: ConfigError) -> Self {
+        ChainError::Setting(e)
+    }
+}
+
 /// Accepted range per field kind.
 const FREQUENCY: (f32, f32) = (10.0, 20_000.0);
 const Q: (f32, f32) = (0.1, 10.0);
@@ -224,6 +270,7 @@ impl EffectConfig {
             EffectConfig::Limiter { .. } => "limiter",
             EffectConfig::DeEsser { .. } => "de-esser",
             EffectConfig::RingMod { .. } => "ring-mod",
+            EffectConfig::Vst3(_) => "vst3",
         }
     }
 
@@ -244,6 +291,8 @@ impl EffectConfig {
             }
         };
         match *self {
+            // The plugin says what it accepts.
+            EffectConfig::Vst3(_) => Ok(()),
             EffectConfig::Gain { gain } => check("gain", gain, (-60.0, 24.0)),
             EffectConfig::HighPass { frequency, q } | EffectConfig::LowPass { frequency, q } => {
                 check("frequency", frequency, FREQUENCY)?;
@@ -304,10 +353,17 @@ impl EffectConfig {
         }
     }
 
-    /// The effect, after checking its settings.
-    pub fn build(&self) -> Result<Box<dyn Effect>, ConfigError> {
+    /// The effect, after checking its settings. Plugins need a host:
+    /// [`crate::Chain::with_plugins`].
+    pub fn build(&self) -> Result<Box<dyn Effect>, ChainError> {
         self.validate()?;
         Ok(match *self {
+            EffectConfig::Vst3(ref p) => {
+                return Err(ChainError::Plugin(format!(
+                    "{}: VST3 plugins don't run here",
+                    p.path
+                )));
+            }
             EffectConfig::Gain { gain } => Box::new(Gain::new(gain)),
             EffectConfig::HighPass { frequency, q } => {
                 Box::new(Biquad::new(FilterKind::HighPass, frequency, q))
@@ -405,9 +461,31 @@ mod tests {
     fn rejects_out_of_range_values() {
         let e = parse("[[effect]]\ntype = \"high-pass\"\nfrequency = 5\n").unwrap();
         let err = e[0].build().err().unwrap();
+        let ChainError::Setting(err) = err else {
+            panic!("{err}");
+        };
         assert_eq!((err.effect, err.field), ("high-pass", "frequency"));
         let nan = EffectConfig::Gain { gain: f32::NAN };
         assert!(nan.validate().is_err());
+    }
+
+    #[test]
+    fn reads_plugins() {
+        let text =
+            "[[effect]]\ntype = \"vst3\"\npath = 'C:\\x.vst3'\ncontroller-state = \"AAA=\"\n";
+        let e = parse(text).unwrap();
+        assert_eq!(
+            e[0],
+            EffectConfig::Vst3(Vst3Config {
+                path: r"C:\x.vst3".into(),
+                controller_state: Some("AAA=".into()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(e[0].name(), "vst3");
+        assert!(matches!(e[0].build(), Err(ChainError::Plugin(_))));
+        assert!(parse("[[effect]]\ntype = \"vst3\"\n").is_err(), "no path");
+        assert!(parse(&format!("{text}stat = \"x\"\n")).is_err(), "a typo");
     }
 
     #[test]

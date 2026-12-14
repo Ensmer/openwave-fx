@@ -15,6 +15,7 @@ openwave-fx-control.workspace = true
 openwave-fx-dsp.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+openwave-fx-vst3-host.workspace = true
 windows-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",

@@ -59,6 +59,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -103,6 +109,12 @@ name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+
+[[package]]
+name = "com-scrape-types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ce183b975b8fc736a20919c4002717255fbd867df575c792aeefa9a56a73ad0"
 
 [[package]]
 name = "equivalent"
@@ -150,6 +162,7 @@ version = "0.1.0"
 dependencies = [
  "openwave-fx-control",
  "openwave-fx-dsp",
+ "openwave-fx-vst3-host",
  "windows",
  "windows-core",
 ]
@@ -183,6 +196,7 @@ dependencies = [
  "openwave-fx-control",
  "openwave-fx-dsp",
  "openwave-fx-install",
+ "openwave-fx-vst3-host",
 ]
 
 [[package]]
@@ -197,8 +211,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "openwave-fx-test-plugin"
+version = "0.1.0"
+dependencies = [
+ "vst3",
+]
+
+[[package]]
 name = "openwave-fx-vst3-host"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "openwave-fx-dsp",
+ "openwave-fx-test-plugin",
+ "vst3",
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -335,6 +364,15 @@ name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+
+[[package]]
+name = "vst3"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31e3fe7a6f028ded8c5a9984cf283319e6dc63572c9b71da1d4ee9d71d3b6bf"
+dependencies = [
+ "com-scrape-types",
+]
 
 [[package]]
 name = "windows"

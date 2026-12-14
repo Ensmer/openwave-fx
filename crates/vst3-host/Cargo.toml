@@ -1,9 +1,28 @@
 [package]
 name = "openwave-fx-vst3-host"
-description = "VST3 plugin hosting for openwave-fx: headless in the audio filter, editors in an app. Not written yet."
+description = "VST3 plugin hosting for openwave-fx: headless in the audio filter, editors in an app."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
 [dependencies]
+openwave-fx-dsp.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22.1"
+vst3 = "0.3.0"
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+openwave-fx-test-plugin = { path = "../test-plugin" }
