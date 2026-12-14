@@ -22,6 +22,7 @@ fn setup(name: &str) -> (MemRegistry, Paths) {
         source_dll: Some(dir.join(DLL_NAME)),
         dll: dir.join("Program Files").join(DLL_NAME),
         backups: dir.join("backup"),
+        config: dir.join("config.toml"),
     };
     (reg, paths)
 }
@@ -80,10 +81,25 @@ fn installs_on_a_free_mic_and_uninstalls_cleanly() {
         Some(Value::multi_sz(&[DEFAULT_MODE]))
     );
 
-    // Again: only the DLL copy is left to do.
-    let again = plan_install(&reg, &paths, WAVE, false).unwrap();
+    // The config is there for everyone to edit, keeping what it had.
     assert!(
-        again.iter().all(|a| matches!(a, Action::CopyFile { .. })),
+        std::fs::read_to_string(&paths.config)
+            .unwrap()
+            .starts_with("# openwave-fx")
+    );
+    std::fs::write(&paths.config, "# edited\n").unwrap();
+
+    // Again: only the DLL copy and the sharing are left to do.
+    let again = plan_install(&reg, &paths, WAVE, false).unwrap();
+    apply(&mut reg, &again).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&paths.config).unwrap(),
+        "# edited\n"
+    );
+    assert!(
+        again
+            .iter()
+            .all(|a| matches!(a, Action::CopyFile { .. } | Action::ShareFile { .. })),
         "{again:?}"
     );
 

@@ -223,3 +223,23 @@ pub fn restart_audio() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Lets every user (`BUILTIN\Users`) read and write `path`, without the
+/// right to delete it or to change its permissions.
+pub fn let_users_edit(path: &std::path::Path) -> io::Result<()> {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let icacls = std::path::Path::new(&system)
+        .join("System32")
+        .join("icacls.exe");
+    let out = Command::new(icacls)
+        .arg(path)
+        .args(["/grant", "*S-1-5-32-545:(R,W)"])
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "icacls: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        )));
+    }
+    Ok(())
+}

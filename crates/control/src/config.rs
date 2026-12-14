@@ -135,9 +135,22 @@ impl Config {
             "# openwave-fx: effects per microphone. See `fxtool mics` for ids.\n\n{}",
             toml::to_string_pretty(self)?
         );
+        // A whole new file, so the filter never reads half of one. Where only
+        // the file itself may be written (the installed config: its folder is
+        // administrators'), it is rewritten in place; the filter keeps its
+        // effects through a half-written read and takes the next one.
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+        let replaced = std::fs::write(&tmp, &text).and_then(|()| {
+            std::fs::rename(&tmp, path).inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+        });
+        match replaced {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::fs::write(path, &text).with_context(|| format!("writing {}", path.display()))
+            }
+            r => r.with_context(|| format!("replacing {}", path.display())),
+        }
     }
 
     pub fn mic(&self, id: &str) -> Option<&MicConfig> {

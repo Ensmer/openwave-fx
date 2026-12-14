@@ -55,6 +55,11 @@ app   ----------------------------------------------+  live parameter changes
   `PKEY_FX_StreamEffectClsid` and the older `PKEY_FX_PreMixEffectClsid`, with
   the default processing mode. It saves the previous values to
   `%ProgramData%\openwave-fx\backup` first and puts them back on uninstall.
+  It creates `%ProgramData%\openwave-fx\config.toml` if missing and lets
+  every user read and write that file (not its folder, whose backups an
+  administrator's uninstall writes back to the registry), so apps and
+  `fxtool use` change effects without elevation; saving rewrites it in place
+  when a new file cannot be made next to it.
   It refuses a microphone whose driver has its own stream effect unless told
   to replace it, and one without an `FxProperties` key (administrators may
   set values there but not create keys). Every change is planned first and

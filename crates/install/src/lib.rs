@@ -52,6 +52,10 @@ pub const DISABLE_SYSFX: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 /// originals.
 pub const MANAGED: [&str; 4] = [PREMIX, STREAM, COMPOSITE_STREAM, STREAM_MODES];
 
+/// What a new config file starts with.
+pub const CONFIG_HEADER: &str =
+    "# openwave-fx: effects per microphone. See `fxtool mics` for ids.\n";
+
 /// The DLL's file name, next to `fxtool.exe` and once installed.
 pub const DLL_NAME: &str = "openwave_fx_apo.dll";
 
@@ -218,6 +222,12 @@ pub enum Action {
         path: PathBuf,
         text: String,
     },
+    /// Creates the file with `text` if it is missing, and lets every user
+    /// read and write it (not delete it, nor touch the folder).
+    ShareFile {
+        path: PathBuf,
+        text: String,
+    },
 }
 
 impl fmt::Display for Action {
@@ -242,6 +252,9 @@ impl fmt::Display for Action {
             }
             Action::RemoveFile(p) => write!(f, "remove {}", p.display()),
             Action::WriteFile { path, .. } => write!(f, "write  {}", path.display()),
+            Action::ShareFile { path, .. } => {
+                write!(f, "share  {} (any user may edit it)", path.display())
+            }
         }
     }
 }
@@ -363,6 +376,10 @@ pub struct Paths {
     pub dll: PathBuf,
     /// Backups of microphone settings: `%ProgramData%\openwave-fx\backup`.
     pub backups: PathBuf,
+    /// The effects config, which the filter reads and any user may edit:
+    /// `%ProgramData%\openwave-fx\config.toml`. Its folder stays
+    /// administrators' (the backups are written back to the registry).
+    pub config: PathBuf,
 }
 
 impl Paths {
@@ -381,6 +398,9 @@ impl Paths {
             backups: dir("ProgramData", r"C:\ProgramData")
                 .join("openwave-fx")
                 .join("backup"),
+            config: dir("ProgramData", r"C:\ProgramData")
+                .join("openwave-fx")
+                .join("config.toml"),
         }
     }
 }
@@ -516,6 +536,11 @@ pub fn plan_install(
             name: COMPOSITE_STREAM.into(),
         });
     }
+    // So apps and `fxtool use` can change effects without an administrator.
+    actions.push(Action::ShareFile {
+        path: paths.config.clone(),
+        text: CONFIG_HEADER.into(),
+    });
     Ok(actions)
 }
 
@@ -653,9 +678,23 @@ pub fn apply(reg: &mut dyn Registry, actions: &[Action]) -> anyhow::Result<()> {
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(path, text)),
+            Action::ShareFile { path, text } => share_file(path, text),
         };
         done.with_context(|| action.to_string())?;
     }
+    Ok(())
+}
+
+/// See [`Action::ShareFile`].
+fn share_file(path: &Path, text: &str) -> io::Result<()> {
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, text)?;
+    }
+    #[cfg(windows)]
+    windows::let_users_edit(path)?;
     Ok(())
 }
 
