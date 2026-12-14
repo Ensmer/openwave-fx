@@ -11,9 +11,9 @@ line, `fxtool`.
 | Part | State |
 |------|-------|
 | Built-in effects (`crates/dsp`) | Done: high-pass, low-pass, peak, low/high shelf, noise gate, compressor, limiter, de-esser, gain, ring modulator (robot) |
-| Presets | Done: `clean`, `broadcast`, `quiet-room`, `robot` |
+| Presets | Done: `clean`, `broadcast`, `quiet-room`, `robot`, and your own |
 | Config and microphone list (`crates/control`) | Done |
-| `fxtool` command line | Done: list mics and presets, set a mic's preset, render a WAV file through a preset |
+| `fxtool` command line | Done: list mics and presets, set a mic's preset, save your own, switch single effects off, render a WAV file through a preset |
 | Audio filter that Windows runs on the mic (`crates/apo`) | Done: runs each mic's effects from the config and follows changes to it; runs on a real mic (an Elgato Wave:1 on Windows 11), mono and stereo apps alike |
 | Installer for the filter (`crates/install`) | Done: adds the filter to a mic and takes it off again, putting back the mic's own settings; used on a real PC |
 | VST3 hosting (`crates/vst3-host`) | Done: 64-bit plugins in the chain, their editors, admin approval; tried with real plugins through `fxtool`, and RNNoise inside Windows' audio service on a real mic |
@@ -76,9 +76,14 @@ files in your user folder may not work in the service.
 
 ```powershell
 fxtool mics                                   # microphones, their ids and effects
-fxtool presets                                # built-in presets
+fxtool presets                                # presets, built in and yours
 fxtool use 1 broadcast                        # use a preset on mic 1 (or an id, or part of its name)
 fxtool clear 1                                # remove mic 1's effects
+fxtool effect list 1                          # mic 1's effects, numbered
+fxtool effect off 1 gate                      # switch one off (by name or number), and `on` again
+fxtool preset save 1 gaming                   # save what mic 1 runs now as a preset
+fxtool use 1 gaming                           # use it
+fxtool preset delete gaming
 fxtool render in.wav out.wav --preset robot   # hear what a preset does
 fxtool log                                     # the filter's log, followed as it grows
 ```
@@ -114,7 +119,19 @@ preset = "broadcast"
 [[mic.effect]]          # extra effects after the preset
 type = "gain"
 gain = 2
+enabled = false         # switched off: kept, not run
+
+[[preset]]              # one of your own; `preset = "gaming"` selects it
+name = "gaming"
+
+[[preset.effect]]
+type = "high-pass"
 ```
+
+A built-in preset goes before the microphone's own effects. One of yours is a
+whole chain: `fxtool use` puts it in place of them. Switching off an effect
+that is part of a preset first copies the preset's effects to the microphone,
+which then no longer follows the preset.
 
 A plugin is an effect too; `fxtool plugin add` and `edit` write it:
 

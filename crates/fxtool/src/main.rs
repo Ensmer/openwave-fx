@@ -1,6 +1,8 @@
 //! `fxtool`: try openwave-fx from the command line.
 
 #[cfg(windows)]
+mod effects;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod log;
@@ -8,14 +10,14 @@ mod log;
 mod plugin;
 mod wav;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 #[cfg(windows)]
 use openwave_fx_control::EffectConfig;
 use openwave_fx_control::config::default_path;
-use openwave_fx_control::{Config, Mic, list_mics, preset, presets};
+use openwave_fx_control::{Config, Mic, list_mics, presets};
 use openwave_fx_dsp::Chain;
 
 #[derive(Parser)]
@@ -36,8 +38,14 @@ struct Cli {
 enum Command {
     /// List the microphones Windows knows, with their ids and presets
     Mics,
-    /// List the built-in presets and their effects
+    /// List the presets, built in and your own, and their effects
     Presets,
+    /// Presets of your own: save what a microphone runs, or delete one
+    #[command(subcommand)]
+    Preset(PresetCommand),
+    /// A microphone's effects: list them, or switch one on or off
+    #[command(subcommand)]
+    Effect(EffectCommand),
     /// Use a preset on a microphone (saved in the config file)
     Use {
         /// A number from `fxtool mics`, an id, or part of the name
@@ -94,6 +102,42 @@ enum Command {
     Status,
     /// Show the audio filter's log and follow it
     Log,
+}
+
+#[derive(Subcommand)]
+enum PresetCommand {
+    /// Save the effects a microphone runs now as a preset
+    Save {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// What to call it
+        name: String,
+    },
+    /// Delete a preset of your own
+    Delete { name: String },
+}
+
+#[derive(Subcommand)]
+enum EffectCommand {
+    /// The microphone's effects, numbered
+    List {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+    },
+    /// Switch an effect off, keeping its settings
+    Off {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// Its number from `fxtool effect list`, or its name
+        effect: String,
+    },
+    /// Switch an effect back on
+    On {
+        /// A number from `fxtool mics`, an id, or part of the name
+        mic: String,
+        /// Its number from `fxtool effect list`, or its name
+        effect: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -170,11 +214,18 @@ fn main() -> Result<()> {
             for (i, m) in mics.iter().enumerate() {
                 let fx = match config.mic(&m.id) {
                     Some(c) if !c.enabled => "effects off".to_string(),
-                    Some(c) => match (&c.preset, c.effects.len()) {
-                        (Some(p), 0) => format!("preset {p}"),
-                        (Some(p), n) => format!("preset {p} + {n} effects"),
-                        (None, n) => format!("{n} effects"),
-                    },
+                    Some(c) => {
+                        let off = c.effects.iter().filter(|e| !e.enabled).count();
+                        let off = match off {
+                            0 => String::new(),
+                            n => format!(" ({n} off)"),
+                        };
+                        match (&c.preset, c.effects.len()) {
+                            (Some(p), 0) => format!("preset {p}"),
+                            (Some(p), n) => format!("preset {p} + {n} effects{off}"),
+                            (None, n) => format!("{n} effects{off}"),
+                        }
+                    }
                     None => "no effects".to_string(),
                 };
                 let name = if m.name == m.id {
@@ -190,17 +241,40 @@ fn main() -> Result<()> {
         Command::Presets => {
             for (key, p) in presets() {
                 println!("{key}  {}: {}", p.name, p.description);
-                let names: Vec<&str> = p.effects.iter().map(|e| e.name()).collect();
-                println!("   {}", names.join(" -> "));
+                println!("   {}", effects::summary(&p.effects));
+            }
+            for p in Config::load(&path)?.presets {
+                println!("{}  (yours)", p.name);
+                println!("   {}", effects::summary(&p.effects));
             }
             Ok(())
         }
+        Command::Preset(command) => match command {
+            PresetCommand::Save { mic, name } => effects::save_preset(&pick(&mic)?, &name, &path),
+            PresetCommand::Delete { name } => effects::delete_preset(&name, &path),
+        },
+        Command::Effect(command) => match command {
+            EffectCommand::List { mic } => effects::list(&pick(&mic)?, &path),
+            EffectCommand::Off { mic, effect } => {
+                effects::switch(&pick(&mic)?, &effect, false, &path)
+            }
+            EffectCommand::On { mic, effect } => {
+                effects::switch(&pick(&mic)?, &effect, true, &path)
+            }
+        },
         Command::Use { mic, preset: key } => {
             let m = pick(&mic)?;
             let mut config = Config::load(&path)?;
-            config.set_preset(&m.id, Some(&m.name), Some(&key))?;
+            let replaced = config.set_preset(&m.id, Some(&m.name), Some(&key))?;
             config.save(&path)?;
             println!("{}: preset {key}, saved to {}", m.name, path.display());
+            if !replaced.is_empty() {
+                let all: Vec<_> = replaced.into_iter().map(|e| e.effect).collect();
+                println!(
+                    "It took the place of the microphone's own effects: {}",
+                    effects::summary(&all)
+                );
+            }
             #[cfg(windows)]
             if install::has_filter(&m) {
                 println!("The filter applies it within a quarter of a second.");
@@ -225,7 +299,7 @@ fn main() -> Result<()> {
             output,
             preset: key,
             plugin,
-        } => render(&input, &output, key.as_deref(), &plugin),
+        } => render(&input, &output, key.as_deref(), &plugin, &path),
         #[cfg(windows)]
         Command::Plugin(command) => match command {
             PluginCommand::List => plugin::list(&path),
@@ -287,11 +361,12 @@ fn pick(selector: &str) -> Result<Mic> {
 }
 
 /// The preset's effects, then the plugins.
-fn chain(key: Option<&str>, plugins: &[String]) -> Result<(String, Chain)> {
+fn chain(key: Option<&str>, plugins: &[String], config: &Path) -> Result<(String, Chain)> {
     let mut names = Vec::new();
     let mut effects = Vec::new();
     if let Some(key) = key {
-        let p = preset(key)
+        let (_, p) = Config::load(config)?
+            .find_preset(key)
             .with_context(|| format!("unknown preset \"{key}\"; see `fxtool presets`"))?;
         names.push(p.name);
         effects = p.effects;
@@ -318,8 +393,14 @@ fn chain(key: Option<&str>, plugins: &[String]) -> Result<(String, Chain)> {
     Ok((names.join(" + "), chain))
 }
 
-fn render(input: &PathBuf, output: &PathBuf, key: Option<&str>, plugins: &[String]) -> Result<()> {
-    let (name, mut chain) = chain(key, plugins)?;
+fn render(
+    input: &PathBuf,
+    output: &PathBuf,
+    key: Option<&str>,
+    plugins: &[String],
+    config: &Path,
+) -> Result<()> {
+    let (name, mut chain) = chain(key, plugins, config)?;
     let bytes = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
     let mut w = wav::read(&bytes).with_context(|| format!("reading {}", input.display()))?;
     let channels = usize::from(w.channels);

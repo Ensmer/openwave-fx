@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use openwave_fx_control::{Config, EffectConfig, Mic, Vst3Config};
+use openwave_fx_control::{Config, EffectConfig, Mic, MicEffect, Vst3Config};
 use openwave_fx_install::{Registry, Value, WinRegistry, is_admin};
 use openwave_fx_vst3_host::{
     APPROVED_KEY, PluginClass, Policy, State, approval_name, classes, edit_live, installed,
@@ -156,12 +156,33 @@ pub fn allow(selector: &str, config: &Path, allow: bool) -> Result<()> {
     Ok(())
 }
 
+/// A plugin inside the microphone's preset can only be changed once the preset
+/// is the microphone's own effects. Does that if so, and says so.
+fn detach_for(config: &mut Config, mic: &Mic, class: &PluginClass) -> Result<bool> {
+    let all = config.effects(&mic.id)?;
+    let ours = |from_preset: bool| {
+        all.iter()
+            .any(|e| e.preset.is_some() == from_preset && is_this(&e.effect, class))
+    };
+    if ours(false) || !ours(true) {
+        return Ok(false);
+    }
+    config.detach_preset(&mic.id)?;
+    println!(
+        "{} is part of {}'s preset, which is now the microphone's own effects.",
+        class.name, mic.name
+    );
+    Ok(true)
+}
+
 pub fn add(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     let class = find(selector)?;
     let mut config = Config::load(path)?;
     let entry = config.mic_mut(&mic.id, Some(&mic.name));
     entry.enabled = true;
-    entry.effects.push(EffectConfig::Vst3(settings(&class)?));
+    entry
+        .effects
+        .push(EffectConfig::Vst3(settings(&class)?).into());
     config.save(path)?;
     println!(
         "{}: added {}, saved to {}",
@@ -182,9 +203,12 @@ pub fn add(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
 pub fn remove(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     let class = find(selector)?;
     let mut config = Config::load(path)?;
+    detach_for(&mut config, mic, &class)?;
     let entry = config.mic_mut(&mic.id, Some(&mic.name));
     let before = entry.effects.len();
-    entry.effects.retain(|e| !is_this(e, &class));
+    entry
+        .effects
+        .retain(|e: &MicEffect| !is_this(&e.effect, &class));
     if entry.effects.len() == before {
         bail!("{} doesn't have {}", mic.name, class.name);
     }
@@ -197,14 +221,20 @@ pub fn remove(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
 /// it changes.
 pub fn editor(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     let class = find(selector)?;
-    let config = Config::load(path)?;
+    let mut config = Config::load(path)?;
+    if detach_for(&mut config, mic, &class)? {
+        config.save(path)?;
+    }
     let (index, current) = config
         .mic(&mic.id)
         .and_then(|m| {
-            m.effects.iter().enumerate().find_map(|(i, e)| match e {
-                EffectConfig::Vst3(p) if is_this(e, &class) => Some((i, p.clone())),
-                _ => None,
-            })
+            m.effects
+                .iter()
+                .enumerate()
+                .find_map(|(i, e)| match &e.effect {
+                    EffectConfig::Vst3(p) if is_this(&e.effect, &class) => Some((i, p.clone())),
+                    _ => None,
+                })
         })
         .with_context(|| {
             format!(
@@ -221,7 +251,8 @@ pub fn editor(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     // time: it may have changed while the editor was open.
     let save = |change: &dyn Fn(&mut Vst3Config)| -> Result<()> {
         let mut config = Config::load(path)?;
-        match config.mic_mut(&mic.id, None).effects.get_mut(index) {
+        let entry = config.mic_mut(&mic.id, None).effects.get_mut(index);
+        match entry.map(|e| &mut e.effect) {
             Some(EffectConfig::Vst3(p)) if p.path == current.path => change(p),
             _ => bail!("the microphone's effects changed while the editor was open; not saved"),
         }

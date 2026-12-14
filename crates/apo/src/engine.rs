@@ -146,7 +146,7 @@ pub struct Loaded {
 fn effects_for(path: &Path, stream: &Stream) -> Result<Vec<EffectConfig>, String> {
     let config = Config::load(path).map_err(|e| format!("{e:#}"))?;
     match mic_for(&config, &stream.endpoint) {
-        Some(mic) => mic.chain().map_err(|e| format!("{e:#}")),
+        Some(mic) => config.chain(&mic.id).map_err(|e| format!("{e:#}")),
         None => Ok(Vec::new()),
     }
 }

@@ -5,6 +5,6 @@
 pub mod config;
 pub mod mics;
 
-pub use config::{Choice, Config, MicConfig};
+pub use config::{Choice, Config, Entry, MicConfig, MicEffect};
 pub use mics::{Mic, MicState, list_mics};
 pub use openwave_fx_dsp::{EffectConfig, Preset, Vst3Config, preset, presets};

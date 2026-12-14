@@ -77,6 +77,11 @@ audio thread and offers it. The audio thread only *tries* a lock to swap it
 in (it never waits) and leaves the old chain to be freed by that thread. A
 broken file keeps the running chain.
 
+A microphone's chain is its preset's effects, then its own, less those with
+`enabled = false`; the filter only ever sees that list. Presets of the user's
+own are in the same file, so the filter can read them and any user can change
+them.
+
 When only plugins' settings changed, the chain is not rebuilt: the thread
 gives each running plugin its new state (`setState`, which VST3 lets a host
 call while the plugin processes), so there is no gap and nothing is reloaded.
