@@ -182,7 +182,7 @@ impl Config {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let text = format!(
-            "# openwave-fx: effects per microphone. See `fxtool mics` for ids.\n\n{}",
+            "# openwave-fx: effects per microphone. See `owfx mics` for ids.\n\n{}",
             toml::to_string_pretty(self)?
         );
         // A whole new file, so the filter never reads half of one, put in

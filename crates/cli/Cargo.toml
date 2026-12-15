@@ -1,5 +1,5 @@
 [package]
-name = "openwave-fx-fxtool"
+name = "openwave-fx-cli"
 description = "Command line for openwave-fx: microphones, presets, effects, VST3 plugins and the audio filter."
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "fxtool"
+name = "owfx"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,4 +1,4 @@
-//! `fxtool effect` and `fxtool preset`: switch single effects of a microphone's
+//! `owfx effect` and `owfx preset`: switch single effects of a microphone's
 //! chain on and off, and save chains as presets.
 
 use std::path::Path;
@@ -43,9 +43,9 @@ fn pick(entries: &[Entry], selector: &str) -> Result<usize> {
     }
     match hits[..] {
         [one] => Ok(one),
-        [] => bail!("no effect matches \"{selector}\"; see `fxtool effect list`"),
+        [] => bail!("no effect matches \"{selector}\"; see `owfx effect list`"),
         _ => {
-            bail!("\"{selector}\" matches several effects; use a number from `fxtool effect list`")
+            bail!("\"{selector}\" matches several effects; use a number from `owfx effect list`")
         }
     }
 }
@@ -98,7 +98,7 @@ pub fn save_preset(mic: &Mic, preset: &str, path: &Path) -> Result<()> {
     config.save(path)?;
     let preset = preset.trim();
     let what = if replaced { "replaced" } else { "saved" };
-    println!("Preset \"{preset}\" {what}; use it with `fxtool use <mic> \"{preset}\"`.");
+    println!("Preset \"{preset}\" {what}; use it with `owfx use <mic> \"{preset}\"`.");
     Ok(())
 }
 

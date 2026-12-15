@@ -1,4 +1,4 @@
-//! What apps (a tray, a settings window, `fxtool`) use to drive openwave-fx:
+//! What apps (a tray, a settings window, `owfx`) use to drive openwave-fx:
 //! list the microphones Windows knows, and read or change the effect chain
 //! configured for each.
 

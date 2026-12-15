@@ -53,10 +53,9 @@ pub const DISABLE_SYSFX: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 pub const MANAGED: [&str; 4] = [PREMIX, STREAM, COMPOSITE_STREAM, STREAM_MODES];
 
 /// What a new config file starts with.
-pub const CONFIG_HEADER: &str =
-    "# openwave-fx: effects per microphone. See `fxtool mics` for ids.\n";
+pub const CONFIG_HEADER: &str = "# openwave-fx: effects per microphone. See `owfx mics` for ids.\n";
 
-/// The DLL's file name, next to `fxtool.exe` and once installed.
+/// The DLL's file name, next to `owfx.exe` and once installed.
 pub const DLL_NAME: &str = "openwave_fx_apo.dll";
 
 const REG_SZ: u32 = 1;
@@ -361,7 +360,7 @@ impl Backup {
     pub fn to_text(&self) -> String {
         format!(
             "# openwave-fx: this microphone's effect settings before the filter was added.\n\
-             # `fxtool uninstall` puts them back.\n\n{}",
+             # `owfx uninstall` puts them back.\n\n{}",
             toml::to_string_pretty(self).expect("backup serializes")
         )
     }
@@ -370,7 +369,7 @@ impl Backup {
 /// Where the installer keeps things.
 #[derive(Clone, Debug)]
 pub struct Paths {
-    /// The DLL to install (next to `fxtool.exe`).
+    /// The DLL to install (next to `owfx.exe`).
     pub source_dll: Option<PathBuf>,
     /// Where it goes: `%ProgramFiles%\openwave-fx\openwave_fx_apo.dll`.
     pub dll: PathBuf,
@@ -536,7 +535,7 @@ pub fn plan_install(
             name: COMPOSITE_STREAM.into(),
         });
     }
-    // So apps and `fxtool use` can change effects without an administrator.
+    // So apps and `owfx use` can change effects without an administrator.
     actions.push(Action::ShareFile {
         path: paths.config.clone(),
         text: CONFIG_HEADER.into(),

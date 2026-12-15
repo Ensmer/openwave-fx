@@ -1,4 +1,4 @@
-//! `fxtool log`: shows the audio filter's log, then follows it.
+//! `owfx log`: shows the audio filter's log, then follows it.
 //!
 //! The filter runs inside `audiodg.exe` and writes `openwave-fx.log` next to
 //! its config file.
@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use openwave_fx_control::config::log_path;
 
-/// Lines shown from before `fxtool log` started.
+/// Lines shown from before `owfx log` started.
 const BACKLOG: usize = 40;
 
 /// `1765660000.123 [4242] text`, with the time as UTC `hh:mm:ss.mmm`.

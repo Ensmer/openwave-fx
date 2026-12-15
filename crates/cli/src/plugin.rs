@@ -1,4 +1,4 @@
-//! `fxtool plugin`: list VST3 plugins, approve them for the audio filter, put
+//! `owfx plugin`: list VST3 plugins, approve them for the audio filter, put
 //! them on a microphone and open their editors.
 
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ pub fn find(selector: &str) -> Result<PluginClass> {
     match hits.len() {
         1 => Ok(hits.remove(0)),
         0 => bail!(
-            "no plugin matches \"{selector}\"; see `fxtool plugin list` (and `fxtool plugin folder \
+            "no plugin matches \"{selector}\"; see `owfx plugin list` (and `owfx plugin folder \
              add` for plugins kept elsewhere)"
         ),
         _ => {
@@ -103,7 +103,7 @@ fn is_this(effect: &EffectConfig, class: &PluginClass) -> bool {
 pub fn list(config: &Path) -> Result<()> {
     let all = plugins();
     if all.is_empty() {
-        println!("No VST3 plugins found; see `fxtool plugin folder list` for where.");
+        println!("No VST3 plugins found; see `owfx plugin folder list` for where.");
     }
     for dll in all {
         let approved = if Policy::crashed(&markers(config), &dll) {
@@ -148,7 +148,7 @@ fn refusal(dll: &Path) -> Option<String> {
         return None;
     }
     let Some(folder) = custom_folders().into_iter().find(|f| inside(&dll, f)) else {
-        return Some("it is not in a plugin folder; see `fxtool plugin folder add`".into());
+        return Some("it is not in a plugin folder; see `owfx plugin folder add`".into());
     };
     only_admins_can_change(&dll, &folder).err()
 }
@@ -185,11 +185,11 @@ pub fn add_folder(folder: &Path) -> Result<()> {
         bail!("give the folder the plugins are in, not a whole drive");
     }
     if !is_admin() {
-        bail!("this needs an administrator: run fxtool from an administrator terminal");
+        bail!("this needs an administrator: run owfx from an administrator terminal");
     }
     WinRegistry.set(FOLDERS_KEY, &name, &Value::dword(1), true)?;
     println!("Plugins are now looked for in {name} too.");
-    println!("Approve each one for the filter with `fxtool plugin allow`, as usual.");
+    println!("Approve each one for the filter with `owfx plugin allow`, as usual.");
     if let Err(why) = only_admins_can_change_folder(&folder) {
         println!(
             "\nThe filter won't load from it yet: {why}. It runs inside Windows' audio service, \
@@ -211,10 +211,10 @@ pub fn remove_folder(folder: &Path) -> Result<()> {
         .iter()
         .any(|f| f.to_string_lossy().eq_ignore_ascii_case(name))
     {
-        bail!("{name} is not one of the added folders; see `fxtool plugin folder list`");
+        bail!("{name} is not one of the added folders; see `owfx plugin folder list`");
     }
     if !is_admin() {
-        bail!("this needs an administrator: run fxtool from an administrator terminal");
+        bail!("this needs an administrator: run owfx from an administrator terminal");
     }
     WinRegistry.delete(FOLDERS_KEY, name)?;
     println!("No longer looking in {name}.");
@@ -225,7 +225,7 @@ pub fn allow(selector: &str, config: &Path, allow: bool) -> Result<()> {
     let class = find(selector)?;
     let name = approval_name(&class.path).map_err(|e| anyhow!(e))?;
     if !is_admin() {
-        bail!("this needs an administrator: run fxtool from an administrator terminal");
+        bail!("this needs an administrator: run owfx from an administrator terminal");
     }
     if allow {
         WinRegistry.set(APPROVED_KEY, &name, &Value::dword(1), true)?;
@@ -277,11 +277,11 @@ pub fn add(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
     );
     if !is_approved(&class.path) {
         println!(
-            "The filter leaves it out until an administrator runs `fxtool plugin allow \
+            "The filter leaves it out until an administrator runs `owfx plugin allow \
              \"{selector}\"`."
         );
     }
-    println!("It has its default settings; change them with `fxtool plugin edit`.");
+    println!("It has its default settings; change them with `owfx plugin edit`.");
     Ok(())
 }
 
@@ -323,7 +323,7 @@ pub fn editor(mic: &Mic, selector: &str, path: &Path) -> Result<()> {
         })
         .with_context(|| {
             format!(
-                "{} doesn't have {}; add it with `fxtool plugin add` first",
+                "{} doesn't have {}; add it with `owfx plugin add` first",
                 mic.name, class.name
             )
         })?;

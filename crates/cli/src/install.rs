@@ -1,4 +1,4 @@
-//! `fxtool install`, `uninstall` and `status`: add the audio filter to a
+//! `owfx install`, `uninstall` and `status`: add the audio filter to a
 //! microphone, take it off again, and show where it is.
 
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ pub fn paths(dll: Option<PathBuf>) -> Result<Paths> {
     let source_dll = match dll {
         Some(p) => Some(p),
         None => {
-            let exe = std::env::current_exe().context("finding fxtool.exe")?;
+            let exe = std::env::current_exe().context("finding owfx.exe")?;
             exe.parent()
                 .map(|d| d.join(DLL_NAME))
                 .filter(|p| p.exists())
@@ -51,7 +51,7 @@ fn carry_out(actions: &[Action], run: &Run) -> Result<bool> {
         return Ok(false);
     }
     if !is_admin() {
-        bail!("changing these needs an administrator: run fxtool from an administrator terminal");
+        bail!("changing these needs an administrator: run owfx from an administrator terminal");
     }
     apply(&mut WinRegistry, actions)?;
     Ok(true)
@@ -76,7 +76,7 @@ pub fn install(mic: &Mic, dll: Option<PathBuf>, replace: bool, run: &Run) -> Res
     let reg = WinRegistry;
     if paths.source_dll.is_none() && !paths.dll.exists() {
         bail!(
-            "{DLL_NAME} isn't next to fxtool.exe; build it (cargo build -p openwave-fx-apo) or \
+            "{DLL_NAME} isn't next to owfx.exe; build it (cargo build -p openwave-fx-apo) or \
              pass --dll"
         );
     }
@@ -91,7 +91,7 @@ pub fn install(mic: &Mic, dll: Option<PathBuf>, replace: bool, run: &Run) -> Res
     }
     if changed {
         after_change(run, "the filter runs on this microphone")?;
-        println!("Choose its effects with `fxtool use <mic> <preset>`.");
+        println!("Choose its effects with `owfx use <mic> <preset>`.");
     }
     Ok(())
 }
@@ -150,7 +150,7 @@ pub fn status(mics: &[Mic]) -> Result<()> {
     Ok(())
 }
 
-/// For `fxtool use`: whether the filter is on the microphone.
+/// For `owfx use`: whether the filter is on the microphone.
 pub fn has_filter(mic: &Mic) -> bool {
     matches!(mic_fx(&WinRegistry, &mic.id), Ok(MicFx::Installed))
 }

@@ -7,7 +7,7 @@ members = [
     "crates/vst3-host",
     "crates/test-plugin",
     "crates/install",
-    "crates/fxtool",
+    "crates/cli",
 ]
 
 [workspace.package]

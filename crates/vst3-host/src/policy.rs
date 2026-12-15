@@ -4,10 +4,10 @@
 //! plugins is any user's to edit, so loading takes more than a line there:
 //!
 //! - the file is in the system VST3 folder (administrators' to write), or in
-//!   a folder an administrator added (`fxtool plugin folder add`, recorded
+//!   a folder an administrator added (`owfx plugin folder add`, recorded
 //!   under `HKLM\SOFTWARE\openwave-fx\Folders`) where only administrators can
 //!   change it;
-//! - an administrator approved it (`fxtool plugin allow`), recorded under
+//! - an administrator approved it (`owfx plugin allow`), recorded under
 //!   `HKLM\SOFTWARE\openwave-fx\Plugins`;
 //! - it has not been marked as crashed. It is if it crashes while loading,
 //!   twice in ten minutes later on, or takes the audio engine down; then it
@@ -171,7 +171,7 @@ impl Policy {
         if inside(&self.folder).is_none() {
             let Some(folder) = self.added.iter().find_map(inside) else {
                 return Err(format!(
-                    "{}: not in a plugin folder ({}, or one added with `fxtool plugin folder \
+                    "{}: not in a plugin folder ({}, or one added with `owfx plugin folder \
                      add`), so not loaded",
                     dll.display(),
                     self.folder.display()
@@ -181,7 +181,7 @@ impl Policy {
         }
         if !(self.approved)(&dll) {
             return Err(format!(
-                "{}: not approved; an administrator runs `fxtool plugin allow`",
+                "{}: not approved; an administrator runs `owfx plugin allow`",
                 dll.display()
             ));
         }
@@ -299,7 +299,7 @@ impl Guard {
         let refuse = || {
             format!(
                 "{}: it crashed the audio engine before, so it is off; \
-                 `fxtool plugin allow` tries it again",
+                 `owfx plugin allow` tries it again",
                 dll.display()
             )
         };

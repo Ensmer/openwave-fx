@@ -194,6 +194,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "openwave-fx-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "openwave-fx-apo",
+ "openwave-fx-control",
+ "openwave-fx-dsp",
+ "openwave-fx-install",
+ "openwave-fx-vst3-host",
+]
+
+[[package]]
 name = "openwave-fx-control"
 version = "0.1.0"
 dependencies = [
@@ -210,19 +223,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
-]
-
-[[package]]
-name = "openwave-fx-fxtool"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "openwave-fx-apo",
- "openwave-fx-control",
- "openwave-fx-dsp",
- "openwave-fx-install",
- "openwave-fx-vst3-host",
 ]
 
 [[package]]

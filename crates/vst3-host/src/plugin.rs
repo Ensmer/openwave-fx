@@ -122,7 +122,7 @@ impl Remote {
         };
         Some(match marker {
             Some(m) if crash::count(m) => format!(
-                "{name}: it crashed again, so it is off; `fxtool plugin allow` tries it again"
+                "{name}: it crashed again, so it is off; `owfx plugin allow` tries it again"
             ),
             _ => format!("{name}: it crashed"),
         })

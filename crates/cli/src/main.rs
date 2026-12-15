@@ -1,4 +1,4 @@
-//! `fxtool`: try openwave-fx from the command line.
+//! `owfx`: try openwave-fx from the command line.
 
 #[cfg(windows)]
 mod effects;
@@ -22,7 +22,7 @@ use openwave_fx_dsp::Chain;
 
 #[derive(Parser)]
 #[command(
-    name = "fxtool",
+    name = "owfx",
     version,
     about = "Voice effects for Windows microphones"
 )]
@@ -48,13 +48,13 @@ enum Command {
     Effect(EffectCommand),
     /// Use a preset on a microphone (saved in the config file)
     Use {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
         preset: String,
     },
     /// Remove a microphone's effects from the config file
     Clear {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
     },
     /// Run a WAV file through a preset or plugins, to hear what they do
@@ -74,13 +74,13 @@ enum Command {
     /// Add the audio filter to a microphone, so Windows runs its effects
     /// (needs an administrator)
     Install {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
         /// Swap the microphone driver's own effects for openwave-fx
         /// (uninstalling puts them back)
         #[arg(long)]
         replace: bool,
-        /// The filter DLL to install (default: next to fxtool.exe)
+        /// The filter DLL to install (default: next to owfx.exe)
         #[arg(long, value_name = "PATH")]
         dll: Option<PathBuf>,
         #[command(flatten)]
@@ -89,7 +89,7 @@ enum Command {
     /// Take the audio filter off a microphone, putting back its own settings
     /// (needs an administrator)
     Uninstall {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         #[arg(required_unless_present = "all")]
         mic: Option<String>,
         /// Every microphone, and remove the filter from Windows
@@ -108,7 +108,7 @@ enum Command {
 enum PresetCommand {
     /// Save the effects a microphone runs now as a preset
     Save {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
         /// What to call it
         name: String,
@@ -121,21 +121,21 @@ enum PresetCommand {
 enum EffectCommand {
     /// The microphone's effects, numbered
     List {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
     },
     /// Switch an effect off, keeping its settings
     Off {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
-        /// Its number from `fxtool effect list`, or its name
+        /// Its number from `owfx effect list`, or its name
         effect: String,
     },
     /// Switch an effect back on
     On {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
-        /// Its number from `fxtool effect list`, or its name
+        /// Its number from `owfx effect list`, or its name
         effect: String,
     },
 }
@@ -159,21 +159,21 @@ enum PluginCommand {
     },
     /// Put a plugin on a microphone, after its other effects
     Add {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
         /// A `.vst3` file, or part of its name
         plugin: String,
     },
     /// Take a plugin off a microphone
     Remove {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
         /// A `.vst3` file, or part of its name
         plugin: String,
     },
     /// Open the editor of a microphone's plugin; changes are heard as you make them
     Edit {
-        /// A number from `fxtool mics`, an id, or part of the name
+        /// A number from `owfx mics`, an id, or part of the name
         mic: String,
         /// A `.vst3` file, or part of its name
         plugin: String,
@@ -292,7 +292,7 @@ fn main() -> Result<()> {
             if install::has_filter(&m) {
                 println!("The filter applies it within a quarter of a second.");
             } else {
-                println!("Add the filter to this microphone with `fxtool install` to hear it.");
+                println!("Add the filter to this microphone with `owfx install` to hear it.");
             }
             Ok(())
         }
@@ -355,7 +355,7 @@ fn main() -> Result<()> {
     }
 }
 
-/// The microphone `selector` names: a number from `fxtool mics`, an id, or a
+/// The microphone `selector` names: a number from `owfx mics`, an id, or a
 /// unique part of the name (case ignored).
 fn pick(selector: &str) -> Result<Mic> {
     let mut mics = list_mics()?;
@@ -370,11 +370,11 @@ fn pick(selector: &str) -> Result<Mic> {
         .collect();
     match hits[..] {
         [one] => Ok(mics.swap_remove(one)),
-        [] => bail!("no microphone matches \"{selector}\"; see `fxtool mics`"),
+        [] => bail!("no microphone matches \"{selector}\"; see `owfx mics`"),
         _ => {
             let names: Vec<&str> = hits.iter().map(|&i| mics[i].name.as_str()).collect();
             bail!(
-                "\"{selector}\" matches {}; use its number from `fxtool mics`",
+                "\"{selector}\" matches {}; use its number from `owfx mics`",
                 names.join(", ")
             )
         }
@@ -388,7 +388,7 @@ fn chain(key: Option<&str>, plugins: &[String], config: &Path) -> Result<(String
     if let Some(key) = key {
         let (_, p) = Config::load(config)?
             .find_preset(key)
-            .with_context(|| format!("unknown preset \"{key}\"; see `fxtool presets`"))?;
+            .with_context(|| format!("unknown preset \"{key}\"; see `owfx presets`"))?;
         names.push(p.name);
         effects = p.effects;
     }
