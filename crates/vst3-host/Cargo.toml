@@ -6,10 +6,8 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
-[dependencies]
-openwave-fx-dsp.workspace = true
-
 [target.'cfg(windows)'.dependencies]
+openwave-fx-dsp.workspace = true
 base64 = "0.22.1"
 microseh = "1.2.0"
 vst3 = "0.3.0"

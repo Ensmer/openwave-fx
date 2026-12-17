@@ -54,6 +54,7 @@ const fn parse_u32(s: &str) -> u32 {
 }
 
 /// Past this size the log starts over.
+#[cfg(windows)]
 const LOG_LIMIT: u64 = 1 << 20;
 
 /// Reports to the debugger output (DebugView) and to the log file

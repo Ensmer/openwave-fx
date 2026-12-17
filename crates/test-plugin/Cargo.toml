@@ -10,5 +10,5 @@ license.workspace = true
 # The plugin the tests load, and a Rust library so cargo builds it for them.
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 vst3 = "0.3.0"

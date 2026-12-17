@@ -232,6 +232,6 @@ fn remove_matches_ids_in_any_case_and_unregisters_last() {
 #[test]
 fn system_paths_use_program_files_and_program_data() {
     let p = Paths::system(None);
-    assert!(p.dll.ends_with(r"openwave-fx\openwave_fx_apo.dll"));
-    assert!(p.backups.ends_with(r"openwave-fx\backup"));
+    assert!(p.dll.ends_with(Path::new("openwave-fx").join(DLL_NAME)));
+    assert!(p.backups.ends_with(Path::new("openwave-fx").join("backup")));
 }

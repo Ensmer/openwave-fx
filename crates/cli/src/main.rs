@@ -1,6 +1,5 @@
 //! `owfx`: try openwave-fx from the command line.
 
-#[cfg(windows)]
 mod effects;
 #[cfg(windows)]
 mod install;
