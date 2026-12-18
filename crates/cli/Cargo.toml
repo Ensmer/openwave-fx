@@ -13,10 +13,15 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+openwave-fx-apo = { path = "../apo" }
 openwave-fx-control.workspace = true
 openwave-fx-dsp.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-openwave-fx-apo = { path = "../apo" }
 openwave-fx-install = { path = "../install" }
 openwave-fx-vst3-host.workspace = true
+
+# macOS/Linux only: the `serve` command's capture/playback streams. On Linux
+# cpal rides the ALSA/PipeWire stack, so building there needs libasound2.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+cpal = "0.15"

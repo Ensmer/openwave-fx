@@ -179,6 +179,34 @@ running stream within a quarter of a second.
   memory, can stop all Windows audio.
 - Changing a plugin in its editor can leave a rare short gap in the sound.
 
+## macOS and Linux
+
+The effects, presets, config file and the offline commands (`render`,
+`presets`, `use`, `effect`) work here too, and `owfx mics` lists real
+devices: macOS device UIDs through CoreAudio, Linux source names through
+`pactl`. The config file lives at `~/.config/openwave-fx/config.toml`
+(`$XDG_CONFIG_HOME` respected, `OPENWAVE_FX_CONFIG` overrides).
+
+Live effects run through `owfx serve`, a foreground process: it captures a
+microphone, runs the same chain from the same config (changes still apply
+within a quarter of a second), and plays the result to an output device:
+
+```sh
+owfx serve                                   # default mic -> BlackHole-like output
+owfx serve --mic "MacBook Pro" --output BlackHole
+```
+
+On macOS, install a virtual audio device such as
+[BlackHole](https://github.com/ExistentialAudio/BlackHole) and select it as
+the microphone in your apps while `serve` runs. On Linux, capture rides the
+ALSA/PipeWire stack (building there needs the ALSA headers, e.g.
+`libasound2-dev`); exposing the processed stream as a selectable PipeWire
+source is the next step.
+
+Limits today: built-in effects only (VST3 hosting is Windows-only for now),
+and no resampling — the output device must accept the microphone's sample
+rate.
+
 ## Build
 
 ```powershell

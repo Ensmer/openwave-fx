@@ -20,7 +20,8 @@
 //! type = "high-pass"
 //! ```
 //!
-//! `id` is the Windows endpoint ID (see [`crate::list_mics`]). `enabled = false`
+//! `id` is the platform's device id from [`crate::list_mics`]: a Windows
+//! endpoint ID, a macOS device UID, or a Linux source name. `enabled = false`
 //! on a microphone keeps its settings but runs nothing. A preset is built in
 //! or one of the file's own.
 

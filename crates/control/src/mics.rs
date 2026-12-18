@@ -5,9 +5,12 @@ use anyhow::Result;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mic {
-    /// Windows endpoint ID, e.g. `{0.0.1.00000000}.{9fe3d5ee-...}`.
+    /// The platform's stable device id, as the config file uses it: a Windows
+    /// endpoint ID (`{0.0.1.00000000}.{9fe3d5ee-...}`), a macOS device UID, or
+    /// a Linux PulseAudio/PipeWire source name.
     pub id: String,
-    /// The name Windows shows, e.g. "Microphone (USB Audio Device)".
+    /// The name the operating system shows, e.g. "Microphone (USB Audio
+    /// Device)". On Linux this is the source name itself (`id`).
     pub name: String,
     pub state: MicState,
 }
@@ -143,7 +146,238 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+/// Parse `pactl list sources short` output: tab-separated index, name,
+/// driver, sample specification and state. Monitor sources (loopback of an
+/// output) are not microphones and are left out. Compiled in tests on every
+/// platform so the parser is exercised off Linux too.
+#[cfg(any(target_os = "linux", test))]
+fn parse_pactl_sources(output: &str) -> Vec<Mic> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let _index = cols.next()?;
+            let name = cols.next()?.trim();
+            if name.is_empty() || name.ends_with(".monitor") {
+                return None;
+            }
+            let _driver = cols.next();
+            let _spec = cols.next();
+            let state = match cols.next().unwrap_or("") {
+                "RUNNING" | "IDLE" | "SUSPENDED" => MicState::Active,
+                _ => MicState::Disabled,
+            };
+            Some(Mic {
+                id: name.to_string(),
+                name: name.to_string(),
+                state,
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::process::Command;
+
+    use anyhow::{Context, Result, bail};
+
+    use super::{Mic, parse_pactl_sources};
+
+    pub fn list() -> Result<Vec<Mic>> {
+        let output = Command::new("pactl")
+            .args(["list", "sources", "short"])
+            .output()
+            .context("running `pactl list sources short` (is PipeWire/PulseAudio installed?)")?;
+        if !output.status.success() {
+            bail!(
+                "pactl failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(parse_pactl_sources(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    //! Real input devices through CoreAudio: every audio device with input
+    //! streams, identified by its device UID (stable across reboots, unlike
+    //! the AudioObjectID) and named by its device name. CoreAudio has no
+    //! disabled/unplugged distinction like Windows endpoints, so listed
+    //! devices are all `Active`.
+
+    use std::ffi::{c_char, c_void};
+    use std::ptr;
+
+    use anyhow::Result;
+
+    use super::{Mic, MicState};
+
+    type AudioObjectID = u32;
+    type OSStatus = i32;
+
+    #[repr(C)]
+    struct PropertyAddress {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+
+    const ELEMENT_MAIN: u32 = 0;
+    /// `kAudioObjectSystemObject`.
+    const SYSTEM: AudioObjectID = 1;
+    const ENCODING_UTF8: u32 = 0x0800_0100; // kCFStringEncodingUTF8
+
+    const fn fourcc(s: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*s)
+    }
+
+    const fn addr(selector: u32, scope: u32) -> PropertyAddress {
+        PropertyAddress {
+            selector,
+            scope,
+            element: ELEMENT_MAIN,
+        }
+    }
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioObjectGetPropertyDataSize(
+            object: AudioObjectID,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            out_size: *mut u32,
+        ) -> OSStatus;
+        fn AudioObjectGetPropertyData(
+            object: AudioObjectID,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            in_out_size: *mut u32,
+            out_data: *mut c_void,
+        ) -> OSStatus;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetLength(text: *const c_void) -> isize;
+        fn CFStringGetCString(
+            text: *const c_void,
+            buffer: *mut c_char,
+            max_size: isize,
+            encoding: u32,
+        ) -> bool;
+        fn CFRelease(text: *const c_void);
+    }
+
+    fn property(object: AudioObjectID, address: &PropertyAddress) -> Option<Vec<u8>> {
+        let mut size: u32 = 0;
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(
+                object,
+                ptr::addr_of!(*address),
+                0,
+                ptr::null(),
+                &mut size,
+            )
+        };
+        if status != 0 || size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                object,
+                ptr::addr_of!(*address),
+                0,
+                ptr::null(),
+                &mut size,
+                buf.as_mut_ptr().cast::<c_void>(),
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        buf.truncate(size as usize);
+        Some(buf)
+    }
+
+    fn ids(object: AudioObjectID, selector: u32, scope: u32) -> Vec<AudioObjectID> {
+        property(object, &addr(selector, scope))
+            .map(|b| {
+                b.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_ne_bytes(*c))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A device property holding a `CFStringRef` (retained: released here).
+    fn string_property(object: AudioObjectID, selector: u32) -> Option<String> {
+        let data = property(object, &addr(selector, fourcc(b"glob")))?;
+        if data.len() < size_of::<*const c_void>() {
+            return None;
+        }
+        let text = unsafe { data.as_ptr().cast::<*const c_void>().read_unaligned() };
+        if text.is_null() {
+            return None;
+        }
+        let len = unsafe { CFStringGetLength(text) }.max(0) as usize;
+        let mut buf = vec![0u8; len.saturating_mul(4) + 1];
+        let ok = unsafe {
+            CFStringGetCString(
+                text,
+                buf.as_mut_ptr().cast::<c_char>(),
+                buf.len() as isize,
+                ENCODING_UTF8,
+            )
+        };
+        unsafe { CFRelease(text) };
+        if !ok {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&buf)
+                .trim_end_matches('\0')
+                .to_string(),
+        )
+    }
+
+    pub fn list() -> Result<Vec<Mic>> {
+        // kAudioHardwarePropertyDevices on the system object.
+        let devices = ids(SYSTEM, fourcc(b"dev#"), fourcc(b"glob"));
+        let mut out = Vec::new();
+        for device in devices {
+            // kAudioDevicePropertyStreams ('stm#'), input scope: none means
+            // the device cannot record (speakers, output-only devices).
+            if ids(device, fourcc(b"stm#"), fourcc(b"inpt")).is_empty() {
+                continue;
+            }
+            // kAudioDevicePropertyDeviceUID, falling back to the name
+            // (kAudioObjectPropertyName, 'lnam') when there is none.
+            let uid = string_property(device, fourcc(b"uid ")).filter(|s| !s.is_empty());
+            let name = string_property(device, fourcc(b"lnam"))
+                .filter(|s| !s.is_empty())
+                .or_else(|| uid.clone());
+            let Some(name) = name else { continue };
+            let id = uid.unwrap_or_else(|| name.clone());
+            out.push(Mic {
+                id,
+                name,
+                state: MicState::Active,
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     use anyhow::Result;
 
@@ -151,5 +385,29 @@ mod imp {
 
     pub fn list() -> Result<Vec<Mic>> {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pactl_sources_short() {
+        let text = "\
+1\talsa_output.pci-0000_00_1f.3.analog-stereo.monitor\tPipeWire\tfloat32le 2ch 48000Hz\tIDLE
+2\talsa_input.pci-0000_00_1f.3.analog-stereo\tPipeWire\tfloat32le 2ch 48000Hz\tSUSPENDED
+3\tbluez_input.00_11_22_33_44_55\tPipeWire\tfloat32le 1ch 16000Hz\tRUNNING
+4\tbroken\tPipeWire
+";
+        let mics = parse_pactl_sources(text);
+        // The monitor is loopback, not a microphone; the short row still
+        // names a source whose state is simply unknown.
+        assert_eq!(mics.len(), 3);
+        assert_eq!(mics[0].id, "alsa_input.pci-0000_00_1f.3.analog-stereo");
+        assert_eq!(mics[0].state, MicState::Active);
+        assert_eq!(mics[1].state, MicState::Active);
+        assert_eq!(mics[2].id, "broken");
+        assert_eq!(mics[2].state, MicState::Disabled);
     }
 }

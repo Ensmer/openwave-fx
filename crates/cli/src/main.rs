@@ -7,6 +7,8 @@ mod install;
 mod log;
 #[cfg(windows)]
 mod plugin;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod serve;
 mod wav;
 
 use std::path::{Path, PathBuf};
@@ -101,6 +103,18 @@ enum Command {
     Status,
     /// Show the audio filter's log and follow it
     Log,
+    /// Run effects live (macOS/Linux): capture a microphone and play it,
+    /// processed, to a virtual output device other apps can record from
+    Serve {
+        /// A microphone: a number from `owfx mics`, an id, or part of its
+        /// name (default: the system default input)
+        #[arg(long)]
+        mic: Option<String>,
+        /// The output device to play to, by part of its name (default: a
+        /// BlackHole-like virtual device)
+        #[arg(long)]
+        output: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -350,6 +364,12 @@ fn main() -> Result<()> {
         #[cfg(not(windows))]
         Command::Install { .. } | Command::Uninstall { .. } | Command::Status | Command::Log => {
             bail!("the audio filter is for Windows only")
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Serve { mic, output } => serve::run(&path, mic.as_deref(), output.as_deref()),
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Command::Serve { .. } => {
+            bail!("`serve` is for macOS/Linux; on Windows the audio filter does this in-process")
         }
     }
 }
