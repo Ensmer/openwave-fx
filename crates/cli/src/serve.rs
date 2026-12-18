@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 use openwave_fx_apo::engine::{Handoff, Log, Stream as EngineStream, Watcher, load_chain};
 use openwave_fx_control::Mic;
 use openwave_fx_dsp::Chain;
@@ -64,6 +64,8 @@ struct Shared {
     /// whenever the config file changes.
     active: Mutex<Option<Chain>>,
     handoff: Arc<Handoff>,
+    /// Output channels (may differ from capture channels for upmix).
+    out_channels: usize,
 }
 
 fn input_stream<I>(
@@ -106,6 +108,7 @@ where
     O: SizedSample + FromSample<f32> + Send + 'static,
 {
     let err = |e: cpal::StreamError| eprintln!("owfx serve: playback error: {e}");
+    let in_ch = 1usize.max(config.channels as usize / shared.out_channels.max(1));
     device
         .build_output_stream(
             config,
@@ -114,11 +117,21 @@ where
                     data.fill(O::from_sample(0.0f32));
                     return;
                 };
-                // Pop in f32, then convert: the queue itself is format-free.
-                let mut frames = vec![0.0f32; data.len()];
-                queue.pop_into(&mut frames);
-                for (slot, v) in data.iter_mut().zip(frames) {
-                    *slot = O::from_sample(v);
+                // Pull one captured frame at a time and fan it out to as
+                // many output channels as needed (mono → stereo upmix etc).
+                let out_ch = shared.out_channels;
+                let frames_out = data.len() / out_ch.max(1);
+                let mut mono = vec![0.0f32; frames_out * in_ch];
+                queue.pop_into(&mut mono);
+                for (frame_i, out_frame) in data.chunks_mut(out_ch).enumerate() {
+                    // Average the captured channels to one value, then
+                    // duplicate it across all output channels.
+                    let start = frame_i * in_ch;
+                    let sum: f32 = mono[start..start + in_ch].iter().sum();
+                    let v = sum / in_ch as f32;
+                    for slot in out_frame.iter_mut() {
+                        *slot = O::from_sample(v);
+                    }
                 }
             },
             err,
@@ -242,36 +255,46 @@ pub fn run(path: &Path, mic: Option<&str>, output: Option<&str>) -> Result<()> {
     let in_config = supported.config();
     let in_format = supported.sample_format();
     let rate = in_config.sample_rate.0;
-    let channels = in_config.channels as usize;
+    let in_channels = in_config.channels as usize;
 
-    // Playback at the capture format: virtual devices accept the usual
-    // rates, and differing rates would need resampling (not yet).
-    let out_config = StreamConfig {
-        channels: in_config.channels,
-        sample_rate: in_config.sample_rate,
-        buffer_size: BufferSize::Default,
-    };
+    // Use the output device's preferred config. The only constraint is that
+    // the sample rates must match (no resampling yet); channel counts are
+    // handled by upmix/downmix in the output callback.
     let out_supported = output_device
-        .supported_output_configs()
-        .context("listing playback formats")?
-        .find_map(|range| {
-            (range.channels() == out_config.channels)
-                .then(|| range.try_with_sample_rate(out_config.sample_rate))
-                .flatten()
-        })
-        .context(format!(
-            "\"{output_name}\" cannot play back at {rate} Hz, {} channels; \
-             resampling is not supported yet",
-            out_config.channels
-        ))?;
+        .default_output_config()
+        .context("the output device has no default config")?;
     let out_format = out_supported.sample_format();
+    let out_config = {
+        let mut c = out_supported.config();
+        // Lock to the capture rate; if the output can't do it, say so.
+        if c.sample_rate != in_config.sample_rate {
+            // Try to find a range that accepts the capture rate.
+            let matched = output_device
+                .supported_output_configs()
+                .context("listing playback formats")?
+                .find_map(|range| {
+                    (range.channels() == out_supported.channels())
+                        .then(|| range.try_with_sample_rate(in_config.sample_rate))
+                        .flatten()
+                });
+            match matched {
+                Some(cfg) => c = cfg.config(),
+                None => bail!(
+                    "\"{output_name}\" cannot play back at {rate} Hz; \
+                     resampling is not supported yet"
+                ),
+            }
+        }
+        c
+    };
+    let out_channels = out_config.channels as usize;
 
     // The chain for this microphone from the config, hot-reloaded by the
     // engine's watcher exactly as for the Windows filter.
     let stream = EngineStream {
         endpoint: endpoint.clone(),
         sample_rate: rate as f32,
-        channels,
+        channels: in_channels,
     };
     let log: Log = Box::new(|m| eprintln!("owfx: {m}"));
     let loaded = load_chain(path, &stream, &*log).map_err(|e| anyhow::anyhow!(e))?;
@@ -287,9 +310,10 @@ pub fn run(path: &Path, mic: Option<&str>, output: Option<&str>) -> Result<()> {
     .context("starting the config watcher")?;
 
     let shared = Arc::new(Shared {
-        queue: Mutex::new(Queue::new((rate as usize * channels).max(1))),
+        queue: Mutex::new(Queue::new((rate as usize * in_channels).max(1))),
         active: Mutex::new(None),
         handoff,
+        out_channels,
     });
 
     let input = by_format!(
@@ -310,8 +334,9 @@ pub fn run(path: &Path, mic: Option<&str>, output: Option<&str>) -> Result<()> {
     output.play().context("starting playback")?;
 
     println!(
-        "owfx serve: \"{input_name}\" -> \"{output_name}\" ({rate} Hz, {channels} channels, \
-         config {}); Ctrl-C to stop",
+        "owfx serve: \"{input_name}\" ({rate} Hz, {in_channels} ch) -> \
+         \"{output_name}\" ({out_channels} ch), \
+         config {}; Ctrl-C to stop",
         path.display()
     );
     loop {
